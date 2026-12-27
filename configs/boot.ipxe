@@ -1,0 +1,6 @@
+#!ipxe
+# 由 deploy.sh 根据 config/config.yaml 渲染
+set server __PUBLIC_IP__
+kernel http://${server}/boot/vmlinuz clone_server=http://${server}:__PORT__ clone_token=__TOKEN__ clone_iface=__IFACE__ quiet
+initrd http://${server}/boot/initramfs
+boot

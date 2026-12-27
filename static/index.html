@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>局域网 Linux 系统同传管理台</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--line:#e2e5ea;--text:#1f2329;--muted:#6b7280;--accent:#2563eb;--ok:#16a34a;--err:#dc2626;--warn:#d97706}
+*{box-sizing:border-box}body{margin:0;font:14px/1.6 system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:12px 24px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+h1{font-size:17px;margin:0;font-weight:600}main{max-width:1240px;margin:20px auto;padding:0 16px;display:grid;gap:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 20px}
+h2{font-size:15px;margin:0 0 12px;font-weight:600}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+input,select,button{font:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:#fff;color:var(--text)}
+button{cursor:pointer;background:var(--accent);color:#fff;border-color:var(--accent)}
+button.secondary{background:#fff;color:var(--text);border-color:var(--line)}
+button:disabled{opacity:.5;cursor:not-allowed}
+table{width:100%;border-collapse:collapse;margin-top:8px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px}
+th{color:var(--muted);font-weight:500;background:#fafbfc}
+.muted{color:var(--muted)}.badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:12px;background:#eef2ff;color:var(--accent)}
+.badge.done{background:#dcfce7;color:var(--ok)}.badge.failed, .badge.error{background:#fee2e2;color:var(--err)}
+.badge.running,.badge.cloning{background:#fef3c7;color:var(--warn)}
+.bar{height:6px;background:#eef0f3;border-radius:4px;overflow:hidden;min-width:90px}
+.bar>div{height:100%;background:var(--accent)}
+pre{background:#fafbfc;border:1px solid var(--line);border-radius:6px;padding:10px;max-height:240px;overflow:auto;font-size:12px}
+label{display:inline-flex;align-items:center;gap:5px;font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.hint{font-size:12px;color:var(--muted);margin-top:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>局域网 Linux 系统同传管理台</h1>
+  <span class="muted">全量同传 · UEFI + GPT</span>
+  <div class="row" style="margin-left:auto">
+    <label>管理 Token <input id="token" type="password" placeholder="config.yaml 中的 token" style="width:180px"></label>
+    <button class="secondary" id="saveToken">保存</button>
+    <button class="secondary" id="refreshAll">全部刷新</button>
+  </div>
+</header>
+<main>
+<section>
+  <h2>1. 在线机器 <button class="secondary" id="refreshMachines" style="float:right">刷新</button></h2>
+  <table id="machinesTable"><thead><tr><th>MAC</th><th>IP</th><th>磁盘</th><th>容量</th><th>状态</th><th>当前版本</th><th>最后上报</th></tr></thead><tbody></tbody></table>
+</section>
+
+<section>
+  <h2>2. 镜像管理</h2>
+  <div class="row">
+    <input id="imgName" placeholder="镜像名，如 linux" style="width:130px">
+    <input id="imgVersion" placeholder="版本，如 v1" style="width:110px">
+    <input id="imgPath" placeholder="镜像目录绝对路径，如 /opt/clone/images/linux-v1" style="width:340px">
+    <button id="addImage">登记镜像</button>
+    <span class="hint">目录内需有 manifest.json、efi.vfat.img、root.ext4.img（由 make-image.sh 生成）</span>
+  </div>
+  <table id="imagesTable"><thead><tr><th>ID</th><th>名称</th><th>版本</th><th>OS</th><th>路径</th><th>创建时间</th></tr></thead><tbody></tbody></table>
+</section>
+
+<section>
+  <h2>3. 创建并启动同传任务</h2>
+  <div class="row">
+    <label>镜像 <select id="taskImage"></select></label>
+    <label>模式 <select id="taskMode">
+      <option value="full">full（全量）</option>
+      <option value="delta">delta（CDC 块级增量）</option>
+    </select></label>
+    <button id="createTask">创建任务</button>
+    <span id="taskCreated" class="muted"></span>
+  </div>
+  <div id="targetChecks" class="grid" style="margin-top:12px"></div>
+  <div class="row" style="margin-top:10px">
+    <label>预期接收端数 <input id="minReceivers" type="number" min="1" value="1" style="width:80px"></label>
+    <button id="startTask" disabled>启动 udp-sender 组播</button>
+    <span class="hint">借鉴 FOG 命名会话：可先启动并等待未注册机器上线，达到预期数量后自动开传；等待超时在 config.yaml 的 timeout_seconds 配置</span>
+  </div>
+</section>
+
+<section>
+  <h2>4. 任务看板 <button class="secondary" id="refreshTasks" style="float:right">刷新</button></h2>
+  <div class="row">
+    <label>任务 <select id="taskSelect"></select></label>
+    <button class="secondary" id="retryFailed">重试失败机器</button>
+    <span id="taskStatus" class="muted"></span>
+  </div>
+  <table id="targetsTable"><thead><tr><th>MAC</th><th>状态</th><th>模式</th><th>阶段</th><th>进度</th><th>错误信息</th><th>操作</th></tr></thead><tbody></tbody></table>
+</section>
+
+<section>
+  <h2>5. 事件日志 <button class="secondary" id="refreshLogs" style="float:right">刷新</button></h2>
+  <div class="row">
+    <label>MAC <input id="logMac" placeholder="留空表示全部" style="width:180px"></label>
+    <label>任务 ID <input id="logTask" placeholder="留空表示全部" style="width:100px"></label>
+  </div>
+  <pre id="logBox"></pre>
+</section>
+</main>
+<script>
+let token = localStorage.getItem('clone_token') || '';
+document.getElementById('token').value = token;
+let machines = [], images = [], tasks = [], currentTaskId = null;
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({'Content-Type': 'application/json'}, opts.headers || {});
+  if (token && (!opts.method || opts.method !== 'GET')) headers['X-Token'] = token;
+  const r = await fetch(path, Object.assign({}, opts, {headers}));
+  let data;
+  try { data = await r.json(); } catch (e) { data = {ok:false, error:'HTTP ' + r.status}; }
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+function post(path, body) {
+  return api(path, {method:'POST', body: JSON.stringify(body || {})});
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtBytes(n) {
+  if (!n) return '-';
+  return (n / 1024 / 1024 / 1024).toFixed(1) + ' GiB';
+}
+
+document.getElementById('saveToken').onclick = () => {
+  token = document.getElementById('token').value.trim();
+  localStorage.setItem('clone_token', token);
+  alert('Token 已保存');
+};
+document.getElementById('refreshAll').onclick = () => refreshAll();
+document.getElementById('refreshMachines').onclick = () => loadMachines();
+document.getElementById('refreshTasks').onclick = () => loadTaskDetail();
+document.getElementById('refreshLogs').onclick = () => loadLogs();
+
+async function refreshAll() {
+  await Promise.all([loadMachines(), loadImages(), loadTasks(), loadLogs()]);
+  if (currentTaskId) await loadTaskDetail(currentTaskId);
+}
+
+async function loadMachines() {
+  machines = await api('/api/machines');
+  const tb = document.querySelector('#machinesTable tbody');
+  tb.innerHTML = machines.map(m => `<tr>
+    <td>${esc(m.mac)}</td><td>${esc(m.ip)}</td><td>${esc(m.disk)}</td>
+    <td>${fmtBytes(m.capacity_bytes)}</td><td><span class="badge ${esc(m.status)}">${esc(m.status)}</span></td>
+    <td>${esc(m.current_image_version || '-')}</td><td>${esc(m.last_seen)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">暂无机器注册</td></tr>';
+  const checks = document.getElementById('targetChecks');
+  checks.innerHTML = machines.map(m => `<label><input type="checkbox" class="target-chk" value="${esc(m.mac)}"> ${esc(m.mac)} ${m.ip ? '(' + esc(m.ip) + ')' : ''}</label>`).join('') || '<span class="muted">暂无可选目标机</span>';
+  document.getElementById('logMac').placeholder = '留空表示全部，例如 ' + (machines[0] ? machines[0].mac : 'aa:bb:cc:dd:ee:ff');
+}
+
+async function loadImages() {
+  images = await api('/api/images');
+  const tb = document.querySelector('#imagesTable tbody');
+  tb.innerHTML = images.map(i => `<tr><td>${i.id}</td><td>${esc(i.name)}</td><td>${esc(i.version)}</td>
+    <td>${esc(i.os)}</td><td>${esc(i.path)}</td><td>${esc(i.created_at)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">暂无镜像</td></tr>';
+  const sel = document.getElementById('taskImage');
+  const prev = sel.value;
+  sel.innerHTML = images.map(i => `<option value="${i.id}">${esc(i.name)}-${esc(i.version)} (${esc(i.os)})</option>`).join('');
+  if (prev) sel.value = prev;
+}
+
+async function loadTasks() {
+  tasks = await api('/api/tasks');
+  const sel = document.getElementById('taskSelect');
+  sel.innerHTML = '<option value="">-- 选择任务 --</option>' + tasks.map(t =>
+    `<option value="${t.id}">#${t.id} ${esc(t.image_name)}-${esc(t.image_version)} [${esc(t.status)}]</option>`).join('');
+  if (currentTaskId && tasks.some(t => t.id === currentTaskId)) sel.value = String(currentTaskId);
+}
+
+async function loadTaskDetail(id) {
+  const tid = id || Number(document.getElementById('taskSelect').value);
+  if (!tid) return;
+  currentTaskId = tid;
+  document.getElementById('taskSelect').value = String(tid);
+  const d = await api('/api/tasks/' + tid);
+  let statusText = `任务 #${tid} 模式：${esc(d.task.mode)}，状态：${esc(d.task.status)}，创建于 ${esc(d.task.created_at)}`;
+  if (d.delta_stats && d.delta_stats.saving_pct !== undefined) {
+    statusText += ` | 差异块 ${d.delta_stats.missing_chunks}/${d.delta_stats.total_chunks}，连续区段 ${d.delta_stats.extents}，传输 ${fmtBytes(d.delta_stats.delta_bytes)} / 全量 ${fmtBytes(d.delta_stats.full_bytes)}，节省 ${d.delta_stats.saving_pct}%`;
+  }
+  document.getElementById('taskStatus').textContent = statusText;
+  const tb = document.querySelector('#targetsTable tbody');
+  tb.innerHTML = d.targets.map(t => `<tr>
+    <td>${esc(t.mac)}</td>
+    <td><span class="badge ${esc(t.status)}">${esc(t.status)}</span></td>
+    <td>${esc(t.mode || d.task.mode)}</td>
+    <td>${esc(t.stage || '-')}</td>
+    <td><div class="bar"><div style="width:${Math.max(0, Math.min(100, t.progress))}%"></div></div>${t.progress}%</td>
+    <td>${esc(t.error || '-')}</td>
+    <td>${t.status === 'failed' ? `<button class="secondary" onclick="retryOne(${tid},'${esc(t.mac)}')">重试</button>` : '-'}</td>
+  </tr>`).join('') || '<tr><td colspan="7" class="muted">无目标</td></tr>';
+}
+
+async function loadLogs() {
+  const q = new URLSearchParams();
+  if (document.getElementById('logMac').value.trim()) q.set('mac', document.getElementById('logMac').value.trim());
+  if (document.getElementById('logTask').value.trim()) q.set('task_id', document.getElementById('logTask').value.trim());
+  const rows = await api('/api/logs?' + q.toString());
+  document.getElementById('logBox').textContent = rows.map(e =>
+    `[${e.ts}] ${e.mac || '-'} task=${e.task_id || '-'} ${e.stage || ''}: ${e.message || ''}`).join('\n') || '暂无日志';
+}
+
+document.getElementById('addImage').onclick = async () => {
+  try {
+    const r = await post('/api/images', {
+      name: document.getElementById('imgName').value.trim(),
+      version: document.getElementById('imgVersion').value.trim(),
+      path: document.getElementById('imgPath').value.trim(),
+      os: 'linux'
+    });
+    alert('镜像登记成功，ID=' + r.id);
+    await loadImages();
+  } catch (e) { alert('登记失败：' + e.message); }
+};
+
+document.getElementById('createTask').onclick = async () => {
+  const macs = [...document.querySelectorAll('.target-chk:checked')].map(c => c.value);
+  if (!macs.length) return alert('请至少勾选一台目标机');
+  const img = images.find(i => String(i.id) === document.getElementById('taskImage').value);
+  if (!img) return alert('请先登记镜像');
+  try {
+    const r = await post('/api/tasks', {
+      image_name: img.name, image_version: img.version, targets: macs,
+      mode: document.getElementById('taskMode').value
+    });
+    currentTaskId = r.task_id;
+    document.getElementById('taskCreated').textContent = `已创建任务 #${r.task_id}`;
+    document.getElementById('startTask').disabled = false;
+    await loadTasks(); await loadTaskDetail(r.task_id);
+  } catch (e) { alert('创建失败：' + e.message); }
+};
+
+document.getElementById('startTask').onclick = async () => {
+  if (!currentTaskId) return;
+  try {
+    const minReceivers = Number(document.getElementById('minReceivers').value) || 1;
+    const r = await post('/api/tasks/' + currentTaskId + '/start', {min_receivers: minReceivers});
+    alert(`已启动组播，等待 ${r.receivers} 台接收端就绪`);
+    await loadTasks(); await loadTaskDetail(currentTaskId);
+  } catch (e) { alert('启动失败：' + e.message); }
+};
+
+document.getElementById('taskSelect').onchange = () => loadTaskDetail();
+document.getElementById('retryFailed').onclick = async () => {
+  if (!currentTaskId) return alert('请先选择任务');
+  try {
+    await post('/api/tasks/' + currentTaskId + '/retry', {});
+    await loadTaskDetail(currentTaskId); await loadLogs();
+    alert('已重新拉起组播');
+  } catch (e) { alert('重试失败：' + e.message); }
+};
+async function retryOne(tid, mac) {
+  try {
+    await post('/api/tasks/' + tid + '/retry', {targets: [mac]});
+    await loadTaskDetail(tid); await loadLogs();
+    alert('已重新拉起 ' + mac + ' 的组播');
+  } catch (e) { alert('重试失败：' + e.message); }
+}
+
+refreshAll().catch(e => { document.getElementById('logBox').textContent = '加载失败：' + e.message; });
+setInterval(() => { loadMachines().catch(()=>{}); if (currentTaskId) loadTaskDetail().catch(()=>{}); }, 10000);
+</script>
+</body>
+</html>

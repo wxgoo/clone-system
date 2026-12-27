@@ -1,0 +1,12 @@
+# 所有文本与脚本统一 LF，避免 Windows 签出后 Linux 容器内执行失败
+* text=auto eol=lf
+*.sh text eol=lf
+initramfs/init text eol=lf
+configs/* text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.yaml text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+dist/* binary

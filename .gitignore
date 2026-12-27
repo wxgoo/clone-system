@@ -1,0 +1,14 @@
+/target/
+/.wsl-cache/
+/.wsl-*.sh
+/.test/
+/.e2e*/
+/.twin/
+/*.db
+/*.db-shm
+/*.db-wal
+/clone-server.linux
+/opt/
+/http/
+/dist/initramfs
+*.log

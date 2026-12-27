@@ -1,0 +1,42 @@
+server:
+  host: 0.0.0.0
+  port: 8000
+  public_ip: 192.168.10.1
+  token: "change-me"
+
+network:
+  interface: eth0
+  dhcp_range: "192.168.10.100,192.168.10.200,12h"
+  gateway: 192.168.10.1
+
+paths:
+  images_dir: /opt/clone/images
+  http_root: /opt/clone/http
+  tftp_root: /opt/clone/tftp
+
+udpcast:
+  base_portbase: 9000
+  efi_portbase: 9001
+  min_receivers_default: 1
+  timeout_seconds: 600
+
+delta:
+  enabled: true
+  delta_portbase: 9002
+  ready_timeout_seconds: 900
+  chunk_dir: chunks
+  index_dir: cdc
+  max_index_bytes: 268435456
+
+# Windows 10/11 UEFI + GPT target template
+# MSR(0C01) starts at 304MiB for 16MiB alignment; Windows(0700) starts at 320MiB
+# Master must disable BitLocker and run sysprep /generalize /oobe /shutdown first
+partition_template:
+  os: windows
+  disk: /dev/sda
+  alignment: "1MiB"
+  partitions:
+    - {index: 1, type: "EF00", start: "1MiB",   size: "300M", fs: "vfat", label: "EFI",     restore: true,  image: "efi.vfat.img"}
+    - {index: 2, type: "0C01", start: "304MiB", size: "16M",  fs: "none", label: "MSR",     restore: false, format: false}
+    - {index: 3, type: "0700", start: "320MiB", size: "100G", fs: "ntfs", label: "Windows", restore: true,  image: "win.ntfs.img"}
+    - {index: 4, type: "0700", start: "0",      size: "rest", fs: "ntfs", label: "Data",    restore: false, format: true}

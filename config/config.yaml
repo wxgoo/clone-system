@@ -1,0 +1,40 @@
+server:
+  host: 0.0.0.0
+  port: 8000
+  public_ip: 192.168.10.1
+  token: "change-me"
+
+network:
+  interface: eth0
+  dhcp_range: "192.168.10.100,192.168.10.200,12h"
+  gateway: 192.168.10.1
+
+paths:
+  images_dir: /opt/clone/images
+  http_root: /opt/clone/http
+  tftp_root: /opt/clone/tftp
+
+udpcast:
+  base_portbase: 9000
+  efi_portbase: 9001
+  min_receivers_default: 1
+  timeout_seconds: 600
+
+# 块设备级 CDC 增量同传（借鉴 FOG ImageChunker：gear hash + 流式 .idx + 差异块并集）
+delta:
+  enabled: true
+  delta_portbase: 9002
+  ready_timeout_seconds: 900
+  chunk_dir: chunks
+  index_dir: cdc
+  max_index_bytes: 268435456
+
+# 目标机为 Linux（UEFI + GPT），EFI 分区兼作版本文件载体，避免依赖 ntfs-3g
+partition_template:
+  os: linux
+  disk: /dev/sda
+  alignment: "1MiB"
+  partitions:
+    - {index: 1, type: "EF00", start: "1MiB", size: "300M", fs: "vfat", label: "EFI", restore: true, image: "efi.vfat.img"}
+    - {index: 2, type: "8300", start: "0", size: "100G", fs: "ext4", label: "System", restore: true, image: "root.ext4.img"}
+    - {index: 3, type: "8300", start: "0", size: "rest", fs: "ext4", label: "Data", restore: false, format: true}

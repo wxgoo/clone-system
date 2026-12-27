@@ -1,0 +1,39 @@
+#!/bin/sh
+# PXE initramfs 入口：拉起网络后交给同传客户端
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /tmp /run /mnt/efi /usr/local/bin
+mount -t tmpfs tmpfs /tmp
+
+IFACE=eth0
+for p in $(cat /proc/cmdline); do
+  case "$p" in
+    clone_iface=*) IFACE="${p#clone_iface=}" ;;
+  esac
+done
+export IFACE
+
+# 加载常见网卡驱动（缺失模块会被忽略）
+for mod in e1000e igb ixgbe i350 r8169 tg3 sky2 atlantic virtio_net bnxt_en mlx4_core mlx5_core; do
+  modprobe "$mod" 2>/dev/null || true
+done
+
+ip link set "$IFACE" up || true
+udhcpc -i "$IFACE" -q -n -t 12 -T 3 || true
+
+# 借鉴 FOG Debug 任务：clone_debug=1 时进入交互 shell，可手动分步执行与排查
+for p in $(cat /proc/cmdline); do
+  case "$p" in
+    clone_debug=1)
+      echo "=== CLONE DEBUG SHELL ==="
+      echo "手动执行: /usr/local/bin/clone-client.sh"
+      echo "查看日志: cat /tmp/clone.log"
+      exec /bin/sh
+      ;;
+  esac
+done
+
+exec /usr/local/bin/clone-client.sh
