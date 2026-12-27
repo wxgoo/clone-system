@@ -61,7 +61,7 @@ Windows 目标机使用 `config/config-windows.yaml` 的分区模板；目标机
 | `dist/clone-cdc` | 静态 CDC 索引/打包/校验/还原工具，放到 `/opt/clone/bin/clone-cdc` |
 | `dist/clone-sysprep-gui.exe` | WinPE / Windows 母机封装 GUI（静态 CRT，仅依赖系统 DLL），用法见 `docs/WINPE-GUI.md` |
 | `dist/vmlinuz` | PXE 内核（含 e1000e/igb/ixgbe/r8169/virtio_net 等常见网卡驱动模块） |
-| `dist/initramfs.part00` / `.part01` | PXE initramfs 分片（含 partclone、udpcast、sgdisk、clone-cdc、clone-client.sh），用 `cat dist/initramfs.part* > initramfs` 合并，校验见 `dist/initramfs.sha256` 与 `dist/README.md` |
+| `dist/initramfs.part*` | PXE initramfs 16 MiB 分片（含 partclone、udpcast、sgdisk、clone-cdc、clone-client.sh），用 `cat dist/initramfs.part* > initramfs` 合并，校验见 `dist/initramfs.sha256` 与 `dist/README.md` |
 
 `dist/initramfs` 内嵌的默认配置为 `SERVER=http://192.168.10.1:8000`、`TOKEN=change-me`、`IFACE=eth0`；实际环境请按管理机 IP 修改 `initramfs/build.sh` 的变量后重新打包，或在内核命令行用 `clone_iface=...` 覆盖网卡名。
 
