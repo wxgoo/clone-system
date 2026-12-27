@@ -40,6 +40,7 @@ sh scripts/acceptance-test.sh
 - 同传网段开启 IGMP snooping 与 IGMP 查询器（或组播路由）
 - 建议千兆或万兆独立交换机，关闭不必要的风暴控制
 - 目标机 BIOS：UEFI 模式，关闭 Secure Boot，关闭快速启动
+- **跨 VLAN 场景**：需配置 DHCP 中继或 option 66/67，并按 VLAN 分批下发或启用三层组播；华为 / H3C / 思科 / 锐捷的完整交换机命令、原 DHCP 配置与分阶段部署步骤见 **[docs/CROSS-VLAN.md](CROSS-VLAN.md)**
 
 Web 管理台：`http://<public_ip>:8000/`，Token 填 `config.yaml` 中的 `server.token`。
 
