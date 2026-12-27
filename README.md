@@ -25,8 +25,9 @@ clone-system/
 ├── scripts/                # setup.sh（一键部署向导）、make-image.sh、build-initramfs.sh、deploy.sh、acceptance-test.sh（全 POSIX sh）
 ├── configs/                # dnsmasq/boot.ipxe/nginx 模板
 ├── winpe-gui/              # 原生 Win32 GUI 源码（WinPE/Windows 母机封装助手，零外部依赖）
-├── dist/                   # 预编译产物：clone-server.linux、clone-cdc、vmlinuz、initramfs、clone-sysprep-gui.exe
-└── docs/                   # MANUAL（无 WinPE 完整手册）/ DEPLOY / OPERATION / TROUBLESHOOT / WINDOWS-SYSPREP / WINPE-GUI
+├── clone-maker-installer/  # 原生 Win32 GUI 源码（母机 D 盘本地镜像制作安装包）
+├── dist/                   # 预编译产物：clone-server.linux、clone-cdc、vmlinuz、initramfs、grubx64.efi、clone-maker-installer.exe
+└── docs/                   # MANUAL（无 WinPE 完整手册）/ CLONE-MAKER（D 盘本地制镜像安装包）/ DEPLOY / OPERATION / TROUBLESHOOT / WINDOWS-SYSPREP / WINPE-GUI
 ```
 
 完整端到端操作步骤（含不用 WinPE 的母机封装、救援 Linux 制镜像、全量/增量下发与验收）见 **[docs/MANUAL.md](docs/MANUAL.md)**。
@@ -37,7 +38,11 @@ clone-system/
 # 1. 管理机一键部署：自动探测网卡/IP/网关、生成 Token、免编译使用 dist/ 产物、装服务并自检
 sh scripts/setup.sh
 
-# 2. 母机在线封装后关机，在救援 Linux 中制镜像（省略 --group 时自动按母机 DMI 型号分组）
+# 2. 母机制镜像（二选一，均无需 WinPE）：
+#   A. 推荐：解压 dist/clone-maker-install.zip 到母机 D 盘，管理员运行
+#      clone-maker-installer.exe，填好镜像信息与管理机地址，点「安装并封装关机」；
+#      下次开机自动恢复原引导、本地制作并上传镜像（详见 docs/CLONE-MAKER.md）
+#   B. 手工：在线封装关机后进救援 Linux 执行 make-image.sh
 sh scripts/make-image.sh --name lab-a --version v1 --os windows --disk /dev/sda \
   --cdc-bin /opt/clone/bin/clone-cdc \
   --upload http://192.168.10.1:8000 <Token>
@@ -60,7 +65,9 @@ Windows 目标机使用 `config/config-windows.yaml` 的分区模板；目标机
 | `dist/clone-server.linux` | 静态管理端，放到 `/opt/clone/bin/clone-server` |
 | `dist/clone-cdc` | 静态 CDC 索引/打包/校验/还原工具，放到 `/opt/clone/bin/clone-cdc` |
 | `dist/clone-sysprep-gui.exe` | WinPE / Windows 母机封装 GUI（静态 CRT，仅依赖系统 DLL），用法见 `docs/WINPE-GUI.md` |
-| `dist/vmlinuz` | PXE 内核（含 e1000e/igb/ixgbe/r8169/virtio_net 等常见网卡驱动模块） |
+| `dist/clone-maker-installer.exe` + `dist/payload/`（或 `dist/clone-maker-install.zip`） | 母机 D 盘本地镜像制作安装包，解压后管理员运行 exe，用法见 `docs/CLONE-MAKER.md` |
+| `dist/grubx64.efi` | 内嵌 NTFS 驱动与自动启动菜单的单文件 GRUB EFI，由 `scripts/build-grub.sh` 构建 |
+| `dist/vmlinuz` | PXE / 本地制镜像内核（含 e1000e/igb/ixgbe/r8169/virtio_net 等常见网卡驱动模块） |
 | `dist/initramfs.part*` | PXE initramfs 16 MiB 分片（含 partclone、udpcast、sgdisk、clone-cdc、clone-client.sh），用 `cat dist/initramfs.part* > initramfs` 合并，校验见 `dist/initramfs.sha256` 与 `dist/README.md` |
 
 `dist/initramfs` 内嵌的默认配置为 `SERVER=http://192.168.10.1:8000`、`TOKEN=change-me`、`IFACE=eth0`；实际环境请按管理机 IP 修改 `initramfs/build.sh` 的变量后重新打包，或在内核命令行用 `clone_iface=...` 覆盖网卡名。

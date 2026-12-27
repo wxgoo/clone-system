@@ -1,0 +1,17 @@
+[package]
+name = "clone-maker-installer"
+version = "0.1.0"
+edition = "2021"
+description = "Windows 母机 D 盘本地镜像制作安装包（原生 Win32 GUI，无 .NET / PowerShell / bat / ps1）"
+
+[workspace]
+
+[[bin]]
+name = "clone-maker-installer"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"

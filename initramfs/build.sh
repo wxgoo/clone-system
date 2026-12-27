@@ -51,8 +51,12 @@ mkdir -p "$STAGE/usr/local/bin" "$STAGE/etc/clone.conf.d" "$STAGE/mnt/efi" "$STA
 
 cp "$SRC_DIR/init" "$STAGE/init"
 cp "$SRC_DIR/clone-client.sh" "$STAGE/usr/local/bin/clone-client.sh"
+cp "$SRC_DIR/clone-maker.sh" "$STAGE/usr/local/bin/clone-maker.sh"
+cp "$SRC_DIR/../scripts/make-image.sh" "$STAGE/usr/local/bin/make-image.sh"
 cp "$CDC_BIN" "$STAGE/usr/local/bin/clone-cdc"
-chmod +x "$STAGE/init" "$STAGE/usr/local/bin/clone-client.sh" "$STAGE/usr/local/bin/clone-cdc"
+chmod +x "$STAGE/init" "$STAGE/usr/local/bin/clone-client.sh" \
+  "$STAGE/usr/local/bin/clone-maker.sh" "$STAGE/usr/local/bin/make-image.sh" \
+  "$STAGE/usr/local/bin/clone-cdc"
 cat > "$STAGE/etc/clone.conf" <<EOF
 SERVER="$SERVER"
 TOKEN="$TOKEN"

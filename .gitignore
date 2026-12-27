@@ -1,5 +1,8 @@
 /target/
 /winpe-gui/target/
+/clone-maker-installer/target/
+/dist/payload/
+/dist/clone-maker-install.zip
 /.wsl-cache/
 /.wsl-*.sh
 /.test/

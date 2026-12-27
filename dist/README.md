@@ -5,8 +5,10 @@
 | `clone-server.linux` | musl 静态链接管理端（Rust 1.101.0） |
 | `clone-cdc` | musl 静态链接 CDC 工具（index / pack / verify / apply） |
 | `clone-sysprep-gui.exe` | WinPE / Windows 母机封装 GUI（原生 Win32，静态 CRT，详见 `docs/WINPE-GUI.md`） |
+| `clone-maker-installer.exe` + `payload/` | 母机 D 盘本地镜像制作安装包（与 `clone-maker-install.zip` 内容相同，解压后管理员运行 exe；详见 `docs/CLONE-MAKER.md`） |
+| `grubx64.efi` | 内嵌 NTFS 只读驱动与自动启动菜单的 GRUB EFI 单文件（用于母机一次性本地引导） |
 | `vmlinuz` | Linux 6.6.142-lts 内核 |
-| `initramfs.part00` … `initramfs.part06` | PXE initramfs 分片（每片 ≤ 16 MiB，规避仓库单文件与单次推送体积限制） |
+| `initramfs.part00` … `initramfs.part06` | PXE / 本地制镜像共用 initramfs 分片（每片 ≤ 16 MiB，含 `clone-client.sh` 与 `clone-maker.sh`、`make-image.sh`） |
 | `initramfs.sha256` | 合并后完整 initramfs 的 SHA-256 校验值 |
 
 合并与校验：

@@ -25,7 +25,11 @@
 # ① 管理机一键部署（自动探测网卡/IP/网关、生成 Token、渲染配置、装服务、自检）
 sh scripts/setup.sh
 
-# ② 母机在线封装关机后，在救援 Linux 中做镜像（省略 --group 时自动取母机 DMI 型号）
+# ② 母机制镜像，二选一：
+#   A. 推荐（无需救援 Linux）：把 dist/clone-maker-install.zip 解压到母机 D 盘，
+#      管理员运行 clone-maker-installer.exe，填镜像信息与管理机地址，
+#      点「安装并封装关机」；开机后自动本地制作并上传镜像，详见 docs/CLONE-MAKER.md
+#   B. 手工：母机封装关机后进救援 Linux，执行 make-image.sh（省略 --group 自动取 DMI 型号）
 sh scripts/make-image.sh --name lab-a --version v1 --os windows --disk /dev/sda \
   --cdc-bin /opt/clone/bin/clone-cdc \
   --upload http://192.168.10.1:8000 <setup.sh输出的Token>
@@ -49,7 +53,7 @@ sh scripts/make-image.sh --name lab-a --version v1 --os windows --disk /dev/sda 
 | --- | --- | --- |
 | ① 部署管理机 | 一台常开 Linux 服务器 | 提供 DHCP / TFTP / HTTP / Web / 组播发送 |
 | ② 母机封装 | **母机自身在线的 Windows 或 Linux 系统内** | Windows 在桌面管理员命令行执行 sysprep 并关机；Linux 清理身份信息后关机 |
-| ③ 制作镜像 | **救援 Linux 环境**（PXE 进入本项目 initramfs 的 Debug Shell，或 Ubuntu Live USB，或把母机盘挂到另一台 Linux 机器） | 这一步本来就是 Linux 救援环境，不需要 WinPE |
+| ③ 制作镜像 | **推荐：母机 D 盘本地制作安装包**（`dist/clone-maker-install.zip`，sysprep 关机后开机自动进本地 Linux 制镜像并上传，详见 `docs/CLONE-MAKER.md`）；备选：救援 Linux（PXE Debug Shell / Live USB / 挂盘） | 两种方式都不需要 WinPE |
 | ④ 批量下发 | 管理机 Web + 目标机 PXE | 目标机 PXE 启动 → 注册 → 收流 → 重建分区 → 恢复 → 重启 |
 | ⑤ 增量更新 | 管理机 Web + 目标机 PXE | 重复 ②③ 制作 v2 镜像，选 `delta` 模式只下发差异块 |
 

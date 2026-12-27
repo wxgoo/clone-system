@@ -1,19 +1,31 @@
 #!/bin/sh
-# PXE initramfs 入口：拉起网络后交给同传客户端
+# PXE / 本地镜像制作 initramfs 入口：拉起网络后交给同传客户端或本地镜像制作器
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
-mkdir -p /tmp /run /mnt/efi /usr/local/bin
+mkdir -p /tmp /run /mnt/efi /mnt/efi-check /usr/local/bin
 mount -t tmpfs tmpfs /tmp
 
-IFACE=eth0
+IFACE=""
+CLONE_MAKER=0
 for p in $(cat /proc/cmdline); do
   case "$p" in
     clone_iface=*) IFACE="${p#clone_iface=}" ;;
+    clone_maker=1) CLONE_MAKER=1 ;;
   esac
 done
+if [ -z "$IFACE" ]; then
+  for d in /sys/class/net/*; do
+    n=$(basename "$d")
+    [ "$n" = "lo" ] && continue
+    [ -e "$d/uevent" ] || continue
+    IFACE="$n"
+    break
+  done
+fi
+[ -n "$IFACE" ] || IFACE=eth0
 export IFACE
 
 # 加载常见网卡驱动（缺失模块会被忽略）
@@ -23,6 +35,11 @@ done
 
 ip link set "$IFACE" up || true
 udhcpc -i "$IFACE" -q -n -t 12 -T 3 || true
+
+# 母机本地自动制镜像模式（由 D 盘安装器的一次性 GRUB 引导拉起）
+if [ "$CLONE_MAKER" = "1" ]; then
+  exec /usr/local/bin/clone-maker.sh
+fi
 
 # 借鉴 FOG Debug 任务：clone_debug=1 时进入交互 shell，可手动分步执行与排查
 for p in $(cat /proc/cmdline); do

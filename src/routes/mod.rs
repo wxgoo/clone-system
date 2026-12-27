@@ -68,6 +68,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/machines", get(machines::list_machines))
         .route("/images", get(images::list_images).post(images::create_image))
         .route("/images/scan", axum::routing::post(images::scan_images))
+        .route(
+            "/images/upload",
+            axum::routing::put(images::upload_image)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/images/:id/diff", axum::routing::post(images::diff_image))
         .route("/delta/index", axum::routing::post(delta::submit_index))
         .route("/delta/ready", get(delta::delta_ready))
