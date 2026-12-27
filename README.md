@@ -24,8 +24,9 @@ clone-system/
 ├── initramfs/              # init、clone-client.sh、build.sh（Alpine 3.20 容器内构建）
 ├── scripts/                # make-image.sh、build-initramfs.sh、deploy.sh、acceptance-test.sh（全 POSIX sh）
 ├── configs/                # dnsmasq/boot.ipxe/nginx 模板
-├── dist/                   # 预编译产物：clone-server.linux、clone-cdc、vmlinuz、initramfs
-└── docs/                   # DEPLOY / OPERATION / TROUBLESHOOT / WINDOWS-SYSPREP
+├── winpe-gui/              # 原生 Win32 GUI 源码（WinPE/Windows 母机封装助手，零外部依赖）
+├── dist/                   # 预编译产物：clone-server.linux、clone-cdc、vmlinuz、initramfs、clone-sysprep-gui.exe
+└── docs/                   # DEPLOY / OPERATION / TROUBLESHOOT / WINDOWS-SYSPREP / WINPE-GUI
 ```
 
 ## 快速开始
@@ -61,6 +62,7 @@ Windows 目标机使用 `config/config-windows.yaml` 的分区模板；目标机
 | --- | --- |
 | `dist/clone-server.linux` | 静态管理端，放到 `/opt/clone/bin/clone-server` |
 | `dist/clone-cdc` | 静态 CDC 索引/打包/校验/还原工具，放到 `/opt/clone/bin/clone-cdc` |
+| `dist/clone-sysprep-gui.exe` | WinPE / Windows 母机封装 GUI（静态 CRT，仅依赖系统 DLL），用法见 `docs/WINPE-GUI.md` |
 | `dist/vmlinuz` | PXE 内核（含 e1000e/igb/ixgbe/r8169/virtio_net 等常见网卡驱动模块） |
 | `dist/initramfs.part00` / `.part01` | PXE initramfs 分片（含 partclone、udpcast、sgdisk、clone-cdc、clone-client.sh），用 `cat dist/initramfs.part* > initramfs` 合并，校验见 `dist/initramfs.sha256` 与 `dist/README.md` |
 

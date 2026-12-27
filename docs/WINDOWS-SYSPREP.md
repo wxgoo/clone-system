@@ -2,6 +2,8 @@
 
 本项目不包含任何 `.bat` / `.cmd` / `.ps1` 脚本。Windows 母机封装请**以管理员身份打开 PowerShell，逐条手工执行**下列命令；全部完成后母机会自动关机，再 PXE 进入救援 Linux 执行 `scripts/make-image.sh --os windows`。
 
+> 若需在 **WinPE 安装母机时以图形界面执行**，可直接使用 `dist/clone-sysprep-gui.exe`（原生 Win32 GUI，自动分 WinPE 离线准备与目标 Windows 在线封装两阶段），详见 `docs/WINPE-GUI.md`。
+
 ## 1. 确认 UEFI + GPT + EFI 系统分区
 
 ```powershell

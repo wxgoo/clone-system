@@ -1,0 +1,17 @@
+[package]
+name = "clone-sysprep-gui"
+version = "0.1.0"
+edition = "2021"
+description = "WinPE / Windows 母机封装 GUI，无 .NET / PowerShell / bat / ps1 依赖"
+
+[workspace]
+
+[[bin]]
+name = "clone-sysprep-gui"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"

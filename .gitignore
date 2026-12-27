@@ -1,4 +1,5 @@
 /target/
+/winpe-gui/target/
 /.wsl-cache/
 /.wsl-*.sh
 /.test/

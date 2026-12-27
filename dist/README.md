@@ -4,6 +4,7 @@
 | --- | --- |
 | `clone-server.linux` | musl 静态链接管理端（Rust 1.101.0） |
 | `clone-cdc` | musl 静态链接 CDC 工具（index / pack / verify / apply） |
+| `clone-sysprep-gui.exe` | WinPE / Windows 母机封装 GUI（原生 Win32，静态 CRT，详见 `docs/WINPE-GUI.md`） |
 | `vmlinuz` | Linux 6.6.142-lts 内核 |
 | `initramfs.part00`, `initramfs.part01` | PXE initramfs 分片（每片 < 100 MB，规避 Gitee/GitHub 单文件限制） |
 | `initramfs.sha256` | 合并后完整 initramfs 的 SHA-256 校验值 |
