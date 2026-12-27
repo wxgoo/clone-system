@@ -58,12 +58,18 @@ details summary{cursor:pointer;font-size:14px;font-weight:600}
       <option value="full">全量</option>
       <option value="delta">增量（CDC）</option>
     </select></label>
+    <label>传输方式 <select id="oneClickTransport">
+      <option value="auto">自动（按 VLAN 分批组播，失败回退单播）</option>
+      <option value="multicast">UDPcast 组播</option>
+      <option value="unicast">HTTP 单播（跨 VLAN 零组播依赖）</option>
+    </select></label>
+    <label><input type="checkbox" id="oneClickBatchVlan" checked> 按 VLAN/子网分批</label>
     <button class="big" id="oneClickStart">开始同传</button>
     <button class="secondary" id="scanImages">扫描镜像</button>
   </div>
   <div class="summary" id="groupSummary"></div>
   <div id="oneClickResult"></div>
-  <div class="hint">目标机 PXE 启动后自动读取 DMI 型号入组；同组机器自动全选、自动预检磁盘容量、自动创建并启动组播。硬盘容量不同时数据分区自动吸收剩余空间。</div>
+  <div class="hint">目标机 PXE 启动后自动读取 DMI 型号入组；同组机器自动全选、自动预检磁盘容量、自动创建并启动下发。跨 VLAN 时每个子网独立任务与端口组，组播不通自动回退 HTTP 单播。硬盘容量不同时数据分区自动吸收剩余空间。</div>
 </section>
 
 <section>
@@ -83,7 +89,7 @@ details summary{cursor:pointer;font-size:14px;font-weight:600}
   <div class="row" style="margin-bottom:8px">
     <label>按组筛选 <select id="machineGroupFilter"><option value="">全部</option></select></label>
   </div>
-  <table id="machinesTable"><thead><tr><th>MAC</th><th>型号组</th><th>DMI 型号</th><th>IP</th><th>容量</th><th>状态</th><th>当前版本</th><th>最后上报</th></tr></thead><tbody></tbody></table>
+  <table id="machinesTable"><thead><tr><th>MAC</th><th>型号组</th><th>DMI 型号</th><th>IP</th><th>VLAN/子网</th><th>容量</th><th>状态</th><th>当前版本</th><th>最后上报</th></tr></thead><tbody></tbody></table>
 </section>
 
 <section>
@@ -222,10 +228,12 @@ function renderGroupSummary() {
   const ms = machines.filter(m => groupOf(m) === g);
   const min = img && img.manifest_json ? (() => { try { return JSON.parse(img.manifest_json).min_disk_bytes || 0; } catch(e) { return 0; } })() : 0;
   const small = ms.filter(m => min > 0 && m.capacity_bytes > 0 && m.capacity_bytes < min);
+  const vlans = new Set(ms.map(m => m.subnet || 'default'));
   const el = document.getElementById('groupSummary');
   el.innerHTML = `
     <div class="kpi"><div class="k">该组最新镜像</div><div class="v">${img ? esc(img.name + '-' + img.version) + ' (' + esc(img.os) + ')' : '<span style="color:var(--err)">暂无镜像</span>'}</div></div>
     <div class="kpi"><div class="k">同组目标机</div><div class="v">${ms.length} 台</div></div>
+    <div class="kpi"><div class="k">涉及 VLAN/子网</div><div class="v">${vlans.size} 个</div></div>
     <div class="kpi"><div class="k">磁盘容量预检</div><div class="v">${small.length ? '<span style="color:var(--err)">' + small.length + ' 台容量不足</span>' : '<span style="color:var(--ok)">全部通过</span>'}</div></div>
     <div class="kpi"><div class="k">最小磁盘需求</div><div class="v">${min ? fmtGiB(min) : '-'}</div></div>`;
   document.getElementById('oneClickStart').disabled = !img || (ms.length - small.length) === 0;
@@ -239,9 +247,10 @@ async function loadMachines() {
   tb.innerHTML = shown.map(m => `<tr>
     <td>${esc(m.mac)}</td><td><span class="badge">${esc(groupOf(m))}</span></td>
     <td>${esc(m.model || '-')}</td><td>${esc(m.ip || '-')}</td>
+    <td>${m.subnet ? '<span class="badge">' + esc(m.subnet) + '</span>' : '-'}</td>
     <td>${fmtGiB(m.capacity_bytes)}</td>
     <td><span class="badge ${esc(m.status)}">${esc(m.status)}</span></td>
-    <td>${esc(m.current_image_version || '-')}</td><td>${esc(m.last_seen || '-')}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">暂无机器注册</td></tr>';
+    <td>${esc(m.current_image_version || '-')}</td><td>${esc(m.last_seen || '-')}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">暂无机器注册</td></tr>';
   const checks = document.getElementById('targetChecks');
   checks.innerHTML = machines.map(m => `<label><input type="checkbox" class="target-chk" value="${esc(m.mac)}"> ${esc(m.mac)} [${esc(groupOf(m))}]</label>`).join('') || '<span class="muted">暂无可选目标机</span>';
   document.getElementById('logMac').placeholder = '留空表示全部，例如 ' + (machines[0] ? machines[0].mac : 'aa:bb:cc:dd:ee:ff');
@@ -265,7 +274,7 @@ async function loadTasks() {
   tasks = await api('/api/tasks');
   const sel = document.getElementById('taskSelect');
   sel.innerHTML = '<option value="">-- 选择任务 --</option>' + tasks.map(t =>
-    `<option value="${t.id}">#${t.id} [${esc(t.group_name || 'default')}] ${esc(t.image_name)}-${esc(t.image_version)} [${esc(t.status)}]</option>`).join('');
+    `<option value="${t.id}">#${t.id} [${esc(t.group_name || 'default')}]${t.subnet ? ' [' + esc(t.subnet) + ']' : ''} ${esc(t.image_name)}-${esc(t.image_version)} [${esc(t.transport || 'multicast')}/${esc(t.status)}]</option>`).join('');
   if (currentTaskId && tasks.some(t => t.id === currentTaskId)) sel.value = String(currentTaskId);
 }
 
@@ -305,13 +314,17 @@ document.getElementById('oneClickGroup').onchange = renderGroupSummary;
 document.getElementById('oneClickStart').onclick = async () => {
   const group = document.getElementById('oneClickGroup').value;
   const mode = document.getElementById('oneClickMode').value;
+  const transport = document.getElementById('oneClickTransport').value;
+  const batchBySubnet = document.getElementById('oneClickBatchVlan').checked;
   const box = document.getElementById('oneClickResult');
   box.innerHTML = '';
   try {
-    const r = await post('/api/tasks/one-click', {group, mode});
+    const r = await post('/api/tasks/one-click', {group, mode, transport, batch_by_subnet: batchBySubnet});
     currentTaskId = r.task_id;
     const skip = (r.skipped || []).length;
-    box.innerHTML = `<div class="banner">已下发：任务 #${r.task_id} · 组 [${esc(r.group)}] · 镜像 ${esc(r.image)} · 模式 ${esc(r.mode)} · ${r.targets} 台目标机${skip ? '（' + skip + ' 台因容量不足已跳过）' : ''}${r.delta_auto_start ? ' · 等待客户端上报索引后自动开传' : ''}</div>`;
+    const batches = (r.batches || []).map(b =>
+      `<div>任务 #${b.task_id} · ${b.subnet ? '子网 <span class="badge">' + esc(b.subnet) + '</span>' : '单批次'} · ${b.targets} 台 · ${esc(b.transport)}${b.port_shift ? ' · 端口偏移 +' + b.port_shift : ''}</div>`).join('');
+    box.innerHTML = `<div class="banner">已下发：组 [${esc(r.group)}] · 镜像 ${esc(r.image)} · 模式 ${esc(r.mode)} · 共 ${r.targets} 台目标机${skip ? '（' + skip + ' 台因容量不足已跳过）' : ''}${r.delta_auto_start ? ' · 等待客户端上报索引后自动开传' : ''}${batches}</div>`;
     await loadTasks(); await loadTaskDetail(r.task_id); await loadMachines();
   } catch (e) {
     box.innerHTML = `<div class="banner err">下发失败：${esc(e.message)}</div>`;

@@ -8,6 +8,12 @@ network:
   interface: eth0
   dhcp_range: "192.168.10.100,192.168.10.200,12h"
   gateway: 192.168.10.1
+  # 跨 VLAN 时推荐 true：dnsmasq 仅做 PXE proxy DHCP，IP/网关由各 VLAN 原 DHCP 下发
+  proxy_dhcp: false
+  # DHCP Relay 模式下的多网段地址池（proxy_dhcp=false 时生效，可留空）
+  dhcp_relay_ranges: []
+  # 从客户端 IP 推导 VLAN/子网的前缀长度
+  vlan_prefix_len: 24
 
 paths:
   images_dir: /opt/clone/images
@@ -28,6 +34,15 @@ delta:
   chunk_dir: chunks
   index_dir: cdc
   max_index_bytes: 268435456
+
+# 跨 VLAN / 多子网同传（三层路由互通 + DHCP 中继或 proxy DHCP）
+vlan:
+  enabled: false               # 开启后一键同传按子网分批，批次端口错开
+  batch_by_subnet: true        # 每个 VLAN 一个独立任务，避免跨 VLAN 组播互扰
+  unicast_fallback: true       # 客户端组播失败自动回退 HTTP 单播下载
+  default_transport: auto      # auto / multicast / unicast
+  port_step: 10                # 相邻批次的 portbase 间隔
+  max_batches: 16              # 最多批次数（配合防火墙 9000:9200/udp）
 
 # 型号组：把 DMI 型号关键字映射到镜像组，不同型号各走各的镜像。
 # 留空时直接用 DMI product_name 作为组名（零配置自动分组），也可在 Web 管理台动态维护。

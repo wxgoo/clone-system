@@ -24,6 +24,11 @@ BOOT_FILE="EFI/BOOT/BOOTX64.EFI"
 CLIENT_GROUP=""
 CLIENT_MODEL=""
 OVERRIDE_GROUP=""
+VLAN_OVERRIDE=""
+TRANSPORT="multicast"
+UNICAST_FALLBACK="true"
+IMAGE_ID=""
+DELTA_URL=""
 
 # 从 /proc/cmdline 或 /etc/clone.conf 读取管理机地址与 token
 if [ -f /etc/clone.conf ]; then
@@ -36,6 +41,7 @@ for p in $(cat /proc/cmdline); do
     clone_disk=*)   DISK="${p#clone_disk=}" ;;
     clone_iface=*)  IFACE="${p#clone_iface=}" ;;
     clone_group=*)  OVERRIDE_GROUP="${p#clone_group=}" ;;
+    clone_vlan=*)   VLAN_OVERRIDE="${p#clone_vlan=}" ;;
   esac
 done
 SERVER="${SERVER%/}"
@@ -66,11 +72,33 @@ die() {
 
 # 接收一个 udpcast 流并校验 128B 流标识头（FOGMC1），防止流错位写错分区
 recv_stream() {
-  name="$1"; portbase="$2"; check_sha="$3"
+  name="$1"; portbase="$2"; check_sha="$3"; url="$4"
   raw="/tmp/clone/$name.raw"
-  log "udp-receiver: $name portbase=$portbase"
-  timeout 3600 udp-receiver --file "$raw" --portbase "$portbase" \
-    --interface "$IFACE" --nokbd --start-timeout "$START_TIMEOUT" || return 1
+  got="no"
+  if [ "$TRANSPORT" = "unicast" ] || [ "$TRANSPORT" = "http" ]; then
+    [ -n "$url" ] || { log "单播缺少下载地址: $name"; return 1; }
+    log "unicast download: $name url=$url"
+    curl -fsS -m 7200 -H "X-Token: $TOKEN" "$SERVER$url" -o "$raw" || return 1
+    got="yes"
+  elif [ "$TRANSPORT" = "multicast" ] || [ -z "$TRANSPORT" ]; then
+    log "udp-receiver: $name portbase=$portbase"
+    if timeout 3600 udp-receiver --file "$raw" --portbase "$portbase" \
+      --interface "$IFACE" --nokbd --start-timeout "$START_TIMEOUT"; then
+      got="yes"
+    else
+      log "WARN: 组播接收失败: $name"
+      if [ "$UNICAST_FALLBACK" = "true" ] && [ -n "$url" ]; then
+        log "回退 HTTP 单播: $name url=$url"
+        rm -f "$raw"
+        curl -fsS -m 7200 -H "X-Token: $TOKEN" "$SERVER$url" -o "$raw" || return 1
+        got="yes"
+      fi
+    fi
+  else
+    log "未知传输方式: $TRANSPORT"
+    return 1
+  fi
+  [ "$got" = "yes" ] || return 1
   dd if="$raw" bs=128 count=1 2>/dev/null > /tmp/clone/.stream.hdr || return 1
   magic=$(dd if=/tmp/clone/.stream.hdr bs=1 count=7 2>/dev/null)
   [ "$magic" = "FOGMC1 " ] || { log "流标识头错误: $magic"; return 1; }
@@ -254,8 +282,8 @@ log "dmi model: ${CLIENT_MODEL:-<unknown>} group override: ${OVERRIDE_GROUP:-<au
 REG_BODY=$(jq -nc --arg mac "$MAC" --arg ip "$(ip -4 -o addr show dev "$IFACE" | awk '{split($4,a,"/"); print a[1]; exit}')" \
   --arg disk "$DISK" --argjson capacity_bytes "$CAPACITY" --argjson uefi 1 \
   --arg current_image_version "$CURRENT_VERSION" \
-  --arg group "$OVERRIDE_GROUP" --arg model "$CLIENT_MODEL" \
-  '{mac:$mac,ip:$ip,disk:$disk,capacity_bytes:$capacity_bytes,uefi:$uefi,current_image_version:$current_image_version,group:$group,model:$model}')
+  --arg group "$OVERRIDE_GROUP" --arg model "$CLIENT_MODEL" --arg vlan "$VLAN_OVERRIDE" \
+  '{mac:$mac,ip:$ip,disk:$disk,capacity_bytes:$capacity_bytes,uefi:$uefi,current_image_version:$current_image_version,group:$group,model:$model,vlan:$vlan}')
 curl -fsS -m 15 -H 'Content-Type: application/json' -H "X-Token: $TOKEN" \
   -d "$REG_BODY" -o /tmp/register.json "$SERVER/api/register" >>"$LOG" 2>&1 || die "POST /api/register 失败"
 cat /tmp/register.json >>"$LOG" 2>/dev/null || true
@@ -290,9 +318,13 @@ FILES_JSON=$(echo "$TASK_JSON" | jq -c '.manifest.files')
 STREAMS_JSON=$(echo "$TASK_JSON" | jq -c '.streams')
 START_TIMEOUT=$(echo "$TASK_JSON" | jq -r '.start_timeout // 600')
 READY_TIMEOUT=$(echo "$TASK_JSON" | jq -r '.delta.ready_timeout // 900')
+TRANSPORT=$(echo "$TASK_JSON" | jq -r '.transport // "multicast"')
+UNICAST_FALLBACK=$(echo "$TASK_JSON" | jq -r '.unicast_fallback // true')
+IMAGE_ID=$(echo "$TASK_JSON" | jq -r '.image_id // 0')
+DELTA_URL=$(echo "$TASK_JSON" | jq -r '.delta.url // empty')
 set_os_boot_file
 TASK_GROUP=$(echo "$TASK_JSON" | jq -r '.group // "default"')
-log "got task=$TASK_ID mode=$MODE os=$OS group=$TASK_GROUP target=$TARGET_VERSION start_timeout=$START_TIMEOUT"
+log "got task=$TASK_ID mode=$MODE os=$OS group=$TASK_GROUP target=$TARGET_VERSION transport=$TRANSPORT unicast_fallback=$UNICAST_FALLBACK start_timeout=$START_TIMEOUT"
 [ "$MODE" = "full" ] || [ "$MODE" = "delta" ] || die "不支持的模式 $MODE"
 if [ "$TASK_GROUP" != "default" ] && [ "$CLIENT_GROUP" != "default" ] && [ "$TASK_GROUP" != "$CLIENT_GROUP" ]; then
   die "型号组不匹配：本机 [$CLIENT_GROUP]，任务镜像 [$TASK_GROUP]，已拒绝下发以防混发"
@@ -339,7 +371,7 @@ run_delta() {
   log "delta ready: $DELTA_NAME portbase=$DELTA_PORT stats=$(echo "$DELTA_RESP" | jq -c '.stats // {}')"
 
   report "receiving" 40 "running" "接收差异块" ""
-  recv_stream "$DELTA_NAME" "$DELTA_PORT" "no" || return 2
+  recv_stream "$DELTA_NAME" "$DELTA_PORT" "no" "$DELTA_URL" || return 2
 
   report "applying" 70 "running" "校验并写入差异块" ""
   set --
@@ -371,11 +403,11 @@ run_full() {
     die "内存 tmpfs 空间不足：需要约 ${NEED_KB}KB，可用 ${AVAIL_KB}KB（镜像总大小需小于可用内存的 80%）"
   fi
 
-  while read -r name portbase; do
+  while read -r name portbase url; do
     [ -n "$name" ] || continue
-    recv_stream "$name" "$portbase" "yes" || die "接收 $name 失败"
+    recv_stream "$name" "$portbase" "yes" "$url" || die "接收 $name 失败"
   done <<EOF
-$(echo "$STREAMS_JSON" | jq -r '.[] | "\(.name) \(.portbase)"')
+$(echo "$STREAMS_JSON" | jq -r '.[] | "\(.name) \(.portbase) \(.url // "")"')
 EOF
 
   report "partitions" 60 "running" "接收完成，开始重建 GPT 分区" ""
@@ -432,6 +464,8 @@ if [ "$MODE" = "delta" ]; then
   FILES_JSON=$(echo "$TASK_JSON" | jq -c '.manifest.files')
   STREAMS_JSON=$(echo "$TASK_JSON" | jq -c '.streams')
   START_TIMEOUT=$(echo "$TASK_JSON" | jq -r '.start_timeout // 600')
+  TRANSPORT=$(echo "$TASK_JSON" | jq -r '.transport // "multicast"')
+  UNICAST_FALLBACK=$(echo "$TASK_JSON" | jq -r '.unicast_fallback // true')
   set_os_boot_file
   [ "$MODE" = "full" ] || die "回退后仍收到非全量任务: $MODE"
   log "fallback task=$TASK_ID mode=$MODE"

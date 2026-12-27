@@ -13,6 +13,7 @@
 - `network.interface`：管理机连接同传交换机的网卡（如 eth0）
 - `network.dhcp_range`：DHCP 分配范围，建议与现有 DHCP 隔离
 - `network.gateway`：指向管理机自身 IP
+- **跨 VLAN 时**：设 `network.proxy_dhcp: true`（各 VLAN 保留原 DHCP，只加 option 66/67 指向管理机）、`vlan.enabled: true`，并按需调整 `network.vlan_prefix_len`；详见 **[docs/CROSS-VLAN.md](CROSS-VLAN.md)**
 - `partition_template`：默认 Linux（EFI 300M + System 100G + Data 剩余）；Windows 目标机可参考 `config/config-windows.yaml`（EFI 300M + MSR 16M + Windows 100G + Data 剩余）。实际分区由镜像 `manifest.json` 驱动，一份配置可同时服务 Linux 与 Windows 镜像
 
 ## 2. 构建 PXE 启动文件

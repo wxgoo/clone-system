@@ -10,6 +10,15 @@ CFG="$ROOT_DIR/config/config.yaml"
 cfg_get() {
   awk -v k="$1" '$0 ~ "^"k":" {sub("^"k":[[:space:]]*",""); gsub(/^"|"$/,""); print; exit}' "$CFG"
 }
+# 读取指定顶层段内的键（避免 vlan.enabled 与 delta.enabled 重名）
+cfg_section_get() {
+  awk -v sec="$1" -v k="$2" '
+    $0 ~ "^"sec":" {insec=1; next}
+    insec && $0 ~ /^[a-zA-Z_]/ {insec=0}
+    insec && $0 ~ "^[[:space:]]*"k":" {
+      sub("^.*"k":[[:space:]]*",""); sub(/[[:space:]]*#.*$/,""); gsub(/^"|"$/,""); print; exit
+    }' "$CFG"
+}
 
 PUBLIC_IP=$(cfg_get public_ip)
 PORT=$(cfg_get port)
@@ -17,13 +26,26 @@ TOKEN=$(cfg_get token)
 IFACE=$(cfg_get interface)
 DHCP_RANGE=$(cfg_get dhcp_range)
 GATEWAY=$(cfg_get gateway)
+PROXY_DHCP=$(cfg_section_get network proxy_dhcp)
+VLAN_PREFIX_LEN=$(cfg_section_get network vlan_prefix_len)
+VLAN_ENABLED=$(cfg_section_get vlan enabled)
+VLAN_MAX_BATCHES=$(cfg_section_get vlan max_batches)
+VLAN_PORT_STEP=$(cfg_section_get vlan port_step)
 IMAGES_DIR=$(cfg_get images_dir)
 HTTP_ROOT=$(cfg_get http_root)
 TFTP_ROOT=$(cfg_get tftp_root)
 INSTALL_DIR=/opt/clone
 
+[ -n "$PROXY_DHCP" ] || PROXY_DHCP=false
+[ -n "$VLAN_PREFIX_LEN" ] || VLAN_PREFIX_LEN=24
+[ -n "$VLAN_ENABLED" ] || VLAN_ENABLED=false
+[ -n "$VLAN_MAX_BATCHES" ] || VLAN_MAX_BATCHES=16
+[ -n "$VLAN_PORT_STEP" ] || VLAN_PORT_STEP=10
+UDP_PORT_MAX=$((9000 + VLAN_MAX_BATCHES * VLAN_PORT_STEP + 40))
+
 echo "=== 部署参数 ==="
 echo "public_ip=$PUBLIC_IP port=$PORT iface=$IFACE dhcp_range=$DHCP_RANGE"
+echo "proxy_dhcp=$PROXY_DHCP vlan_enabled=$VLAN_ENABLED vlan_prefix_len=$VLAN_PREFIX_LEN udp_port_max=$UDP_PORT_MAX"
 echo "images=$IMAGES_DIR http=$HTTP_ROOT tftp=$TFTP_ROOT"
 
 if command -v apt-get >/dev/null 2>&1; then
@@ -57,7 +79,49 @@ render() {
       -e "s|__TFTP_ROOT__|$TFTP_ROOT|g" \
       "$1" > "$2"
 }
-render "$ROOT_DIR/configs/dnsmasq.conf" /etc/dnsmasq.d/clone.conf
+# 根据 proxy_dhcp / dhcp_relay_ranges 生成 dnsmasq 的 DHCP 行
+RELAY_LINES=$(awk '
+  /^network:/ {insec=1; next}
+  insec && /^[a-zA-Z_]/ {insec=0; inlist=0}
+  insec && /dhcp_relay_ranges:/ {inlist=1; next}
+  inlist && /^[[:space:]]*-[[:space:]]*"/ {
+    sub(/^[[:space:]]*-[[:space:]]*"/, ""); sub(/".*$/, ""); print
+  }' "$CFG")
+if [ "$PROXY_DHCP" = "true" ]; then
+  DHCP_LINES="dhcp-range=__PUBLIC_IP__,proxy"
+  echo "模式: PXE proxy DHCP（IP/网关由各 VLAN 原 DHCP 分配）"
+else
+  DHCP_LINES="dhcp-range=__DHCP_RANGE__
+dhcp-option=3,__GATEWAY__
+dhcp-option=6,__GATEWAY__"
+  vidx=0
+  for r in $RELAY_LINES; do
+    vidx=$((vidx + 1))
+    pool=${r%%|*}
+    rgw=${r#*|}
+    if [ "$rgw" != "$r" ] && [ -n "$rgw" ]; then
+      # 格式: "192.168.20.100,192.168.20.200,12h|192.168.20.1"
+      DHCP_LINES="$DHCP_LINES
+dhcp-range=set:vlan$vidx,$pool
+dhcp-option=tag:vlan$vidx,3,$rgw
+dhcp-option=tag:vlan$vidx,6,$rgw"
+    else
+      DHCP_LINES="$DHCP_LINES
+dhcp-range=$pool"
+    fi
+  done
+  echo "模式: 全功能 DHCP + PXE（跨 VLAN 需 DHCP 中继）"
+fi
+PXE_LINES='dhcp-boot=ipxe.efi,,__PUBLIC_IP__
+pxe-service=x86-64, "Clone UEFI x86_64", ipxe.efi,__PUBLIC_IP__'
+printf '%s\n' "$DHCP_LINES" > /tmp/clone-dhcp-lines
+printf '%s\n' "$PXE_LINES" > /tmp/clone-pxe-lines
+sed -e "/^__DHCP_LINES__$/r /tmp/clone-dhcp-lines" \
+    -e "/^__PXE_LINES__$/r /tmp/clone-pxe-lines" \
+    "$ROOT_DIR/configs/dnsmasq.conf" \
+  | sed '/^__DHCP_LINES__$/d; /^__PXE_LINES__$/d' > /tmp/clone-dnsmasq.tmpl
+render /tmp/clone-dnsmasq.tmpl /etc/dnsmasq.d/clone.conf
+rm -f /tmp/clone-dnsmasq.tmpl /tmp/clone-dhcp-lines /tmp/clone-pxe-lines
 render "$ROOT_DIR/configs/boot.ipxe" "$TFTP_ROOT/boot.ipxe"
 render "$ROOT_DIR/configs/nginx.conf" "$HTTP_ROOT/nginx.conf"
 
@@ -90,13 +154,13 @@ if command -v ufw >/dev/null 2>&1 && ufw status | grep -q '^Status: active'; the
   ufw allow 69/udp
   ufw allow 80/tcp
   ufw allow "$PORT/tcp"
-  ufw allow 9000:9002/udp
+  ufw allow "9000:$UDP_PORT_MAX/udp"
 elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
   firewall-cmd --permanent --add-service=dhcp
   firewall-cmd --permanent --add-service=tftp
   firewall-cmd --permanent --add-port=80/tcp
   firewall-cmd --permanent --add-port="$PORT/tcp"
-  firewall-cmd --permanent --add-port=9000-9002/udp
+  firewall-cmd --permanent --add-port="9000-$UDP_PORT_MAX/udp"
   firewall-cmd --reload
 fi
 

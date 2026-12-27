@@ -20,6 +20,7 @@ clone-system/
 │   ├── bin/clone-cdc.rs    # 静态小工具（index/pack/verify/apply），供 initramfs 与母机使用
 │   ├── udpcast.rs          # udp-sender 管理 + FOGMC1 128B 流标识头
 │   └── routes/delta.rs     # 索引上报、并集差异块计算、delta 包生成
+│   └── routes/unicast.rs   # HTTP 单播流式下发（跨 VLAN 兜底，共用 128B 流头）
 ├── static/index.html       # Web 管理台
 ├── initramfs/              # init、clone-client.sh、build.sh（Alpine 3.20 容器内构建）
 ├── scripts/                # setup.sh（一键部署向导）、make-image.sh、build-initramfs.sh、deploy.sh、acceptance-test.sh（全 POSIX sh）
@@ -27,7 +28,7 @@ clone-system/
 ├── winpe-gui/              # 原生 Win32 GUI 源码（WinPE/Windows 母机封装助手，零外部依赖）
 ├── clone-maker-installer/  # 原生 Win32 GUI 源码（母机 D 盘本地镜像制作安装包）
 ├── dist/                   # 预编译产物：clone-server.linux、clone-cdc、vmlinuz、initramfs、grubx64.efi、clone-maker-installer.exe
-└── docs/                   # MANUAL（无 WinPE 完整手册）/ CLONE-MAKER（D 盘本地制镜像安装包）/ DEPLOY / OPERATION / TROUBLESHOOT / WINDOWS-SYSPREP / WINPE-GUI
+└── docs/                   # MANUAL（无 WinPE 完整手册）/ CLONE-MAKER（D 盘本地制镜像安装包）/ CROSS-VLAN（跨 VLAN 同传）/ DEPLOY / OPERATION / TROUBLESHOOT / WINDOWS-SYSPREP / WINPE-GUI
 ```
 
 完整端到端操作步骤（含不用 WinPE 的母机封装、救援 Linux 制镜像、全量/增量下发与验收）见 **[docs/MANUAL.md](docs/MANUAL.md)**。
@@ -53,6 +54,8 @@ sh scripts/make-image.sh --name lab-a --version v1 --os windows --disk /dev/sda 
 **同组同镜像，不同组各走各的**：目标机 PXE 启动后自动按 DMI 型号入组，只接收同组镜像；服务端与客户端双重校验，跨组混发会被拒绝。同组机器只有内存和硬盘容量不同时无需改配置——`Data` 分区自动吸收剩余空间，磁盘容量不足的机器在收流前自动排除。完整规则与手工路径见 **[docs/MANUAL.md](docs/MANUAL.md)**。
 
 Windows 目标机使用 `config/config-windows.yaml` 的分区模板；目标机分区表与文件系统均由镜像 `manifest.json` 驱动，同一管理机可同时服务 Linux 与 Windows 镜像。
+
+**跨 VLAN 同传**：目标机分布在不同 VLAN 但三层互通时，在 `setup.sh` 中选「跨 VLAN 同传」并启用 proxy DHCP（各 VLAN 保留原 DHCP，只加 option 66/67 指向管理机）；Web 一键同传按子网分批、端口错开、组播失败自动回退 HTTP 单播。三种模式（proxy DHCP 分批 / DHCP 中继 + 三层组播 / 纯 HTTP 单播）与交换机配置见 **[docs/CROSS-VLAN.md](docs/CROSS-VLAN.md)**。
 
 如需从源码重建 PXE 启动文件：`SERVER=http://192.168.10.1:8000 TOKEN=change-me sh scripts/build-initramfs.sh`（自动编译 musl 静态 `clone-cdc` + Alpine 3.20 容器构建 initramfs）。
 

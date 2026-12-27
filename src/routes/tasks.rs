@@ -19,6 +19,10 @@ pub struct CreateTaskReq {
     pub targets: Vec<String>,
     pub mode: Option<String>,
     pub group: Option<String>,
+    /// multicast / unicast；默认 multicast
+    pub transport: Option<String>,
+    /// 可选：手工指定子网标识（省略时按机器注册的 subnet）
+    pub subnet: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +35,10 @@ pub struct OneClickReq {
     pub image_name: Option<String>,
     pub image_version: Option<String>,
     pub min_receivers: Option<usize>,
+    /// auto / multicast / unicast；auto 由 vlan.default_transport 决定
+    pub transport: Option<String>,
+    /// 是否按 VLAN/子网分批；省略时由 vlan.batch_by_subnet 决定
+    pub batch_by_subnet: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,10 +53,22 @@ pub struct StartReq {
 
 struct Bundle {
     streams: Vec<(StreamSpec, usize)>,
+    unicast: bool,
 }
 
 fn norm_group(s: Option<&str>) -> String {
     s.unwrap_or("").trim().to_lowercase()
+}
+
+fn normalize_transport(req: Option<&str>, cfg: &crate::config::Config) -> String {
+    let s = req
+        .unwrap_or(&cfg.vlan.default_transport)
+        .trim()
+        .to_lowercase();
+    match s.as_str() {
+        "unicast" | "http" => "unicast".into(),
+        _ => "multicast".into(),
+    }
 }
 
 async fn pending_counts(state: &AppState, task_id: i64) -> anyhow::Result<(usize, usize)> {
@@ -89,6 +109,19 @@ async fn load_bundle(
         .ok_or_else(|| anyhow::anyhow!("image {} not found", task.image_id))?;
     let (delta_count, full_count) = pending_counts(state, task_id).await?;
     let floor = min_receivers.unwrap_or(0);
+    let shift = task.port_shift.unwrap_or(0).max(0) as u16;
+    let unicast = task
+        .transport
+        .as_deref()
+        .unwrap_or("multicast")
+        .eq_ignore_ascii_case("unicast");
+    if unicast {
+        // HTTP 单播由客户端按 /api/task 返回的 url 自行下载，无需 udp-sender
+        return Ok(Bundle {
+            streams: Vec::new(),
+            unicast: true,
+        });
+    }
     let mut streams = Vec::new();
 
     if delta_count > 0 {
@@ -100,21 +133,24 @@ async fn load_bundle(
             StreamSpec {
                 name: format!("task-{}.delta", task_id),
                 file: pkg.to_string_lossy().to_string(),
-                portbase: state.config.delta.delta_portbase,
+                portbase: state.config.delta.delta_portbase.saturating_add(shift),
             },
             delta_count.max(floor),
         ));
     }
     if full_count > 0 {
         let manifest = load_manifest(&state.config, &image)?;
-        for s in build_streams_for_image(&state.config, &image, &manifest) {
+        for s in build_streams_for_image(&state.config, &image, &manifest, shift) {
             streams.push((s, full_count.max(floor)));
         }
     }
     if streams.is_empty() {
         anyhow::bail!("no pending targets to send");
     }
-    Ok(Bundle { streams })
+    Ok(Bundle {
+        streams,
+        unicast: false,
+    })
 }
 
 fn validate_manifest_files(image: &Image, manifest: &Manifest) -> Result<(), String> {
@@ -144,11 +180,15 @@ fn validate_cdc_store(image: &Image) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn create_task_inner(
     state: &AppState,
     image: &Image,
     mode: &str,
     targets: &[String],
+    subnet: Option<&str>,
+    transport: &str,
+    port_shift: u16,
 ) -> Result<i64, String> {
     let manifest = load_manifest(&state.config, image).map_err(|e| e.to_string())?;
     validate_manifest_files(image, &manifest)?;
@@ -156,12 +196,20 @@ async fn create_task_inner(
         validate_cdc_store(image)?;
     }
     let ts = now_iso();
+    let status = if transport == "unicast" { "running" } else { "created" };
+    let started_at = if transport == "unicast" { Some(&ts) } else { None };
     let insert = sqlx::query(
-        r#"INSERT INTO tasks(image_id, mode, status, created_at) VALUES (?, ?, 'created', ?)"#,
+        r#"INSERT INTO tasks(image_id, mode, status, created_at, started_at, subnet, transport, port_shift)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
     )
     .bind(image.id)
     .bind(mode)
+    .bind(status)
     .bind(&ts)
+    .bind(started_at)
+    .bind(subnet)
+    .bind(transport)
+    .bind(port_shift as i64)
     .execute(&state.pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -285,6 +333,9 @@ pub async fn list_tasks(State(state): State<AppState>) -> impl IntoResponse {
                         "image_name": r.get::<Option<String>, _>("image_name"),
                         "image_version": r.get::<Option<String>, _>("image_version"),
                         "group_name": r.get::<Option<String>, _>("group_name"),
+                        "subnet": r.get::<Option<String>, _>("subnet"),
+                        "transport": r.get::<Option<String>, _>("transport"),
+                        "port_shift": r.get::<Option<i64>, _>("port_shift"),
                         "mode": r.get::<String, _>("mode"),
                         "status": r.get::<String, _>("status"),
                         "created_at": r.get::<Option<String>, _>("created_at"),
@@ -336,8 +387,20 @@ pub async fn create_task(
     if let Err(msg) = check_group_compat(&state, &image, &req.targets).await {
         return err(StatusCode::BAD_REQUEST, msg).into_response();
     }
-    match create_task_inner(&state, &image, &mode, &req.targets).await {
-        Ok(task_id) => Json(json!({"ok": true, "task_id": task_id})).into_response(),
+    let transport = normalize_transport(req.transport.as_deref(), &state.config);
+    match create_task_inner(
+        &state,
+        &image,
+        &mode,
+        &req.targets,
+        req.subnet.as_deref(),
+        &transport,
+        0,
+    )
+    .await
+    {
+        Ok(task_id) => Json(json!({"ok": true, "task_id": task_id, "transport": transport}))
+            .into_response(),
         Err(msg) => err(StatusCode::BAD_REQUEST, msg).into_response(),
     }
 }
@@ -387,7 +450,7 @@ pub async fn one_click_task(
     let min_disk = manifest.min_disk_bytes_required();
 
     let rows = match sqlx::query(
-        "SELECT mac, capacity_bytes, current_image_version, group_name FROM machines ORDER BY mac ASC",
+        "SELECT mac, capacity_bytes, current_image_version, group_name, subnet FROM machines ORDER BY mac ASC",
     )
     .fetch_all(&state.pool)
     .await
@@ -395,7 +458,7 @@ pub async fn one_click_task(
         Ok(r) => r,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let mut targets = Vec::new();
+    let mut targets: Vec<(String, String)> = Vec::new();
     let mut skipped = Vec::new();
     let mut all_have_version = true;
     for r in rows {
@@ -420,7 +483,11 @@ pub async fn one_click_task(
         if ver.as_deref().map(str::trim).unwrap_or("").is_empty() {
             all_have_version = false;
         }
-        targets.push(mac);
+        let subnet = r
+            .get::<Option<String>, _>("subnet")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "default".to_string());
+        targets.push((mac, subnet));
     }
     if targets.is_empty() {
         return err(
@@ -446,54 +513,109 @@ pub async fn one_click_task(
         return err(StatusCode::BAD_REQUEST, "delta 模式未启用").into_response();
     }
 
-    let task_id = match create_task_inner(&state, &image, mode, &targets).await {
-        Ok(id) => id,
-        Err(msg) => return err(StatusCode::BAD_REQUEST, msg).into_response(),
-    };
+    let transport = normalize_transport(req.transport.as_deref(), &state.config);
+    let batch_by_subnet = req
+        .batch_by_subnet
+        .unwrap_or(state.config.vlan.enabled && state.config.vlan.batch_by_subnet);
+    let port_step = state.config.vlan.port_step.max(1) as usize;
+    let max_batches = state.config.vlan.max_batches.max(1);
 
-    let receivers: Option<usize> = if mode == "delta" {
-        spawn_delta_auto_start(state.clone(), task_id);
-        None
-    } else {
-        match load_bundle(&state, task_id, req.min_receivers).await {
-            Ok(bundle) => {
-                let receivers = bundle.streams.iter().map(|(_, n)| *n).max().unwrap_or(0);
-                match udpcast::start_task(&state, task_id, bundle.streams).await {
-                    Ok(_) => {
-                        let ts = now_iso();
-                        let _ = sqlx::query(
-                            "UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?",
-                        )
-                        .bind(&ts)
-                        .bind(task_id)
-                        .execute(&state.pool)
-                        .await;
-                        Some(receivers)
+    // 按子网分批：每个 VLAN 一个独立任务、独立 port_shift，避免跨 VLAN 组播互扰
+    let mut by_subnet: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for (mac, subnet) in targets {
+        let key = if batch_by_subnet { subnet } else { "default".into() };
+        by_subnet.entry(key).or_default().push(mac);
+    }
+
+    let mut batches = Vec::new();
+    let mut first_task_id = 0i64;
+    let mut total_targets = 0usize;
+    for (idx, (subnet, macs)) in by_subnet.into_iter().enumerate() {
+        let shift = ((idx % max_batches) * port_step) as u16;
+        let task_id = match create_task_inner(
+            &state,
+            &image,
+            mode,
+            &macs,
+            if batch_by_subnet { Some(&subnet) } else { None },
+            &transport,
+            shift,
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(msg) => return err(StatusCode::BAD_REQUEST, msg).into_response(),
+        };
+        if first_task_id == 0 {
+            first_task_id = task_id;
+        }
+        total_targets += macs.len();
+
+        let mut receivers = None;
+        if transport == "multicast" {
+            if mode == "delta" {
+                spawn_delta_auto_start(state.clone(), task_id);
+            } else {
+                match load_bundle(&state, task_id, req.min_receivers).await {
+                    Ok(bundle) => {
+                        let n = bundle.streams.iter().map(|(_, v)| *v).max().unwrap_or(0);
+                        match udpcast::start_task(&state, task_id, bundle.streams).await {
+                            Ok(_) => {
+                                let ts = now_iso();
+                                let _ = sqlx::query(
+                                    "UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?",
+                                )
+                                .bind(&ts)
+                                .bind(task_id)
+                                .execute(&state.pool)
+                                .await;
+                                receivers = Some(n);
+                            }
+                            Err(e) => {
+                                return err(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    format!("组播启动失败(子网 {}): {}", subnet, e),
+                                )
+                                .into_response()
+                            }
+                        }
                     }
                     Err(e) => {
-                        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("组播启动失败: {}", e))
-                            .into_response()
+                        return err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("构建组播流失败(子网 {}): {}", subnet, e),
+                        )
+                        .into_response()
                     }
                 }
             }
-            Err(e) => {
-                return err(StatusCode::INTERNAL_SERVER_ERROR, format!("构建组播流失败: {}", e))
-                    .into_response()
-            }
         }
-    };
+        batches.push(json!({
+            "task_id": task_id,
+            "subnet": if batch_by_subnet { json!(subnet) } else { json!(null) },
+            "targets": macs.len(),
+            "transport": transport,
+            "port_shift": shift,
+            "receivers": receivers,
+            "delta_auto_start": transport == "multicast" && mode == "delta"
+        }));
+    }
 
     Json(json!({
         "ok": true,
-        "task_id": task_id,
+        "task_id": first_task_id,
         "group": effective_group,
         "image": format!("{}-{}", image.name, image.version),
         "mode": mode,
-        "targets": targets.len(),
+        "transport": transport,
+        "batch_by_subnet": batch_by_subnet,
+        "targets": total_targets,
         "min_disk_bytes": min_disk,
         "skipped": skipped,
-        "receivers": receivers,
-        "delta_auto_start": mode == "delta"
+        "receivers": batches.first().and_then(|b| b.get("receivers")),
+        "batches": batches,
+        "delta_auto_start": transport == "multicast" && mode == "delta"
     }))
     .into_response()
 }
@@ -538,6 +660,18 @@ pub async fn start_task(
         Ok(b) => b,
         Err(e) => return err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
+    if bundle.unicast {
+        let ts = now_iso();
+        let _ = sqlx::query(
+            "UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?",
+        )
+        .bind(&ts)
+        .bind(id)
+        .execute(&state.pool)
+        .await;
+        return Json(json!({"ok": true, "task_id": id, "receivers": 0, "transport": "unicast"}))
+            .into_response();
+    }
     let receivers: usize = bundle.streams.iter().map(|(_, n)| *n).max().unwrap_or(0);
     if let Err(e) = udpcast::start_task(&state, id, bundle.streams).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
@@ -594,8 +728,10 @@ pub async fn retry_task(
         Ok(b) => b,
         Err(e) => return err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    if let Err(e) = udpcast::start_task(&state, id, bundle.streams).await {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    if !bundle.unicast {
+        if let Err(e) = udpcast::start_task(&state, id, bundle.streams).await {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
     }
     let _ = sqlx::query("UPDATE tasks SET status = 'running', finished_at = NULL WHERE id = ?")
         .bind(id)

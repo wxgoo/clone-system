@@ -43,6 +43,29 @@ ask "DHCP 网关" "$GATEWAY" GATEWAY
 DHCP_RANGE="${SETUP_DHCP_RANGE:-${SUBNET}.100,${SUBNET}.200,12h}"
 ask "DHCP 地址池" "$DHCP_RANGE" DHCP_RANGE
 
+# 2b. 跨 VLAN / 多子网模式
+ask "是否跨 VLAN 同传（y/n）" "${SETUP_VLAN:-n}" VLAN_YES
+case "$VLAN_YES" in
+  y|Y|yes|YES)
+    VLAN_ENABLED=true
+    VLAN_BATCH=true
+    VLAN_UNICAST=true
+    ask "使用 PXE proxy DHCP（y=各 VLAN 保留原 DHCP，推荐）" "${SETUP_PROXY_DHCP:-y}" PROXY_YES
+    case "$PROXY_YES" in
+      y|Y|yes|YES) PROXY_DHCP=true ;;
+      *)           PROXY_DHCP=false ;;
+    esac
+    ask "VLAN 子网前缀长度（按 IP 推导 VLAN）" "${SETUP_VLAN_PREFIX:-24}" VLAN_PREFIX_LEN
+    ;;
+  *)
+    VLAN_ENABLED=false
+    VLAN_BATCH=true
+    VLAN_UNICAST=true
+    PROXY_DHCP=false
+    VLAN_PREFIX_LEN=24
+    ;;
+esac
+
 # 3. 生成或指定 Token
 if [ -n "${SETUP_TOKEN:-}" ]; then
   TOKEN="$SETUP_TOKEN"
@@ -89,6 +112,7 @@ echo "网卡:       $IFACE"
 echo "管理 IP:    $PUBLIC_IP"
 echo "网关:       $GATEWAY"
 echo "DHCP 池:    $DHCP_RANGE"
+echo "跨 VLAN:    $VLAN_ENABLED (proxy_dhcp=$PROXY_DHCP, 子网前缀 /$VLAN_PREFIX_LEN)"
 echo "Token:      $TOKEN"
 echo "型号组:     $([ -n "$GROUP_YAML" ] && echo '自定义规则' || echo 'DMI 自动分组')"
 echo
@@ -105,6 +129,9 @@ network:
   interface: $IFACE
   dhcp_range: "$DHCP_RANGE"
   gateway: $GATEWAY
+  proxy_dhcp: $PROXY_DHCP
+  dhcp_relay_ranges: []
+  vlan_prefix_len: $VLAN_PREFIX_LEN
 
 paths:
   images_dir: /opt/clone/images
@@ -124,6 +151,14 @@ delta:
   chunk_dir: chunks
   index_dir: cdc
   max_index_bytes: 268435456
+
+vlan:
+  enabled: $VLAN_ENABLED
+  batch_by_subnet: $VLAN_BATCH
+  unicast_fallback: $VLAN_UNICAST
+  default_transport: auto
+  port_step: 10
+  max_batches: 16
 
 groups:
 ${GROUP_YAML}

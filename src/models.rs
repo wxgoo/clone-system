@@ -13,6 +13,7 @@ pub struct Machine {
     pub last_seen: Option<String>,
     pub group_name: Option<String>,
     pub model: Option<String>,
+    pub subnet: Option<String>,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Machine {
@@ -28,6 +29,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Machine {
             last_seen: row.try_get("last_seen")?,
             group_name: row.try_get("group_name").ok().flatten(),
             model: row.try_get("model").ok().flatten(),
+            subnet: row.try_get("subnet").ok().flatten(),
         })
     }
 }
@@ -70,6 +72,9 @@ pub struct Task {
     pub created_at: Option<String>,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    pub subnet: Option<String>,
+    pub transport: Option<String>,
+    pub port_shift: Option<i64>,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Task {
@@ -82,6 +87,9 @@ impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Task {
             created_at: row.try_get("created_at")?,
             started_at: row.try_get("started_at")?,
             finished_at: row.try_get("finished_at")?,
+            subnet: row.try_get("subnet").ok().flatten(),
+            transport: row.try_get("transport").ok().flatten(),
+            port_shift: row.try_get("port_shift").ok().flatten(),
         })
     }
 }

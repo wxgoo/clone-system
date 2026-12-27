@@ -19,6 +19,8 @@ pub struct RegisterReq {
     pub group: Option<String>,
     /// 客户端读取 /sys/class/dmi/id 拼接的型号串
     pub model: Option<String>,
+    /// 可选：PXE 命令行 clone_vlan= 手动指定 VLAN 标识；否则按 IP 前缀推导
+    pub vlan: Option<String>,
 }
 
 pub async fn register(
@@ -31,6 +33,16 @@ pub async fn register(
     }
     let ts = now_iso();
     let model = req.model.as_deref().unwrap_or("").trim().to_string();
+    let subnet = req
+        .vlan
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            crate::config::subnet_of(req.ip.as_deref(), state.config.network.vlan_prefix_len)
+        })
+        .unwrap_or_else(|| "default".to_string());
     let group = match req.group.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(g) => g.to_lowercase(),
         None => {
@@ -44,12 +56,12 @@ pub async fn register(
     };
     let res = sqlx::query(
         r#"INSERT INTO machines(mac, ip, disk, capacity_bytes, uefi, status,
-                                current_image_version, last_seen, group_name, model)
-           VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?)
+                                current_image_version, last_seen, group_name, model, subnet)
+           VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?)
            ON CONFLICT(mac) DO UPDATE SET
              ip=excluded.ip, disk=excluded.disk, capacity_bytes=excluded.capacity_bytes,
              uefi=excluded.uefi, last_seen=excluded.last_seen,
-             group_name=excluded.group_name, model=excluded.model,
+             group_name=excluded.group_name, model=excluded.model, subnet=excluded.subnet,
              current_image_version=COALESCE(excluded.current_image_version, machines.current_image_version)"#,
     )
     .bind(&req.mac)
@@ -61,11 +73,12 @@ pub async fn register(
     .bind(&ts)
     .bind(&group)
     .bind(&model)
+    .bind(&subnet)
     .execute(&state.pool)
     .await;
 
     match res {
-        Ok(_) => Json(json!({"ok": true, "group": group, "model": model})).into_response(),
+        Ok(_) => Json(json!({"ok": true, "group": group, "model": model, "subnet": subnet})).into_response(),
         Err(e) => {
             tracing::error!("register failed: {}", e);
             crate::routes::err(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string())

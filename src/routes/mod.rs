@@ -7,6 +7,7 @@ pub mod register;
 pub mod report;
 pub mod task;
 pub mod tasks;
+pub mod unicast;
 
 use crate::config::Config;
 use crate::models::{Image, Manifest, ManifestFile};
@@ -81,6 +82,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/:id", get(tasks::get_task_detail))
         .route("/tasks/:id/start", axum::routing::post(tasks::start_task))
         .route("/tasks/:id/retry", axum::routing::post(tasks::retry_task))
+        .route("/tasks/:id/delta-file", get(unicast::delta_file))
+        .route("/images/:id/file/:name", get(unicast::image_file))
         .route("/logs", get(logs::list_logs))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -131,6 +134,7 @@ pub fn build_streams_for_image(
     cfg: &Config,
     image: &Image,
     manifest: &Manifest,
+    port_shift: u16,
 ) -> Vec<StreamSpec> {
     let mut streams = Vec::new();
     let mut base_idx = 0u16;
@@ -145,7 +149,7 @@ pub fn build_streams_for_image(
         streams.push(StreamSpec {
             name: f.name.clone(),
             file: format!("{}/{}", image.path.trim_end_matches('/'), f.name),
-            portbase,
+            portbase: portbase.saturating_add(port_shift),
         });
     }
     streams

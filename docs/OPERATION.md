@@ -1,5 +1,7 @@
 # 操作流程（全量 + CDC 增量，Linux / Windows）
 
+> 目标机跨 VLAN 但三层互通时，一键同传会自动按 VLAN/子网分批下发，组播不通时回退 HTTP 单播；配置与排障见 **[docs/CROSS-VLAN.md](CROSS-VLAN.md)**。
+
 ## 1. 母机准备
 
 母机按目标布局安装好 Linux（EFI 300M + System 100G + Data 剩余），并确保：

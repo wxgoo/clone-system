@@ -305,11 +305,18 @@ pub async fn delta_ready(
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({}));
+    let shift: i64 = sqlx::query_scalar("SELECT COALESCE(port_shift, 0) FROM tasks WHERE id = ?")
+        .bind(q.task_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0);
     Json(json!({
         "ready": true,
         "stream": {
             "name": format!("task-{}.delta", q.task_id),
-            "portbase": state.config.delta.delta_portbase
+            "portbase": state.config.delta.delta_portbase.saturating_add(shift.max(0) as u16)
         },
         "delta_bytes": delta_bytes,
         "stats": stats

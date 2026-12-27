@@ -8,6 +8,9 @@ network:
   interface: eth0
   dhcp_range: "192.168.10.100,192.168.10.200,12h"
   gateway: 192.168.10.1
+  proxy_dhcp: false
+  dhcp_relay_ranges: []
+  vlan_prefix_len: 24
 
 paths:
   images_dir: /opt/clone/images
@@ -27,6 +30,14 @@ delta:
   chunk_dir: chunks
   index_dir: cdc
   max_index_bytes: 268435456
+
+vlan:
+  enabled: false
+  batch_by_subnet: true
+  unicast_fallback: true
+  default_transport: auto
+  port_step: 10
+  max_batches: 16
 
 # 型号组：留空时直接用 DMI product_name 自动分组，不同型号各走各的镜像
 groups: []

@@ -118,11 +118,15 @@ pub async fn init_pool(db_url: &str) -> anyhow::Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
-    // 兼容旧库：按需补齐型号组相关列
+    // 兼容旧库：按需补齐型号组与跨 VLAN 相关列
     for (table, column, decl) in [
         ("machines", "group_name", "TEXT"),
         ("machines", "model", "TEXT"),
+        ("machines", "subnet", "TEXT"),
         ("images", "group_name", "TEXT"),
+        ("tasks", "subnet", "TEXT"),
+        ("tasks", "transport", "TEXT DEFAULT 'multicast'"),
+        ("tasks", "port_shift", "INTEGER DEFAULT 0"),
     ] {
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
