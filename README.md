@@ -26,8 +26,10 @@ clone-system/
 ├── configs/                # dnsmasq/boot.ipxe/nginx 模板
 ├── winpe-gui/              # 原生 Win32 GUI 源码（WinPE/Windows 母机封装助手，零外部依赖）
 ├── dist/                   # 预编译产物：clone-server.linux、clone-cdc、vmlinuz、initramfs、clone-sysprep-gui.exe
-└── docs/                   # DEPLOY / OPERATION / TROUBLESHOOT / WINDOWS-SYSPREP / WINPE-GUI
+└── docs/                   # MANUAL（无 WinPE 完整手册）/ DEPLOY / OPERATION / TROUBLESHOOT / WINDOWS-SYSPREP / WINPE-GUI
 ```
+
+完整端到端操作步骤（含不用 WinPE 的母机封装、救援 Linux 制镜像、全量/增量下发与验收）见 **[docs/MANUAL.md](docs/MANUAL.md)**。
 
 ## 快速开始
 
