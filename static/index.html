@@ -3,18 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>局域网 Linux 系统同传管理台</title>
+<title>局域网系统同传管理台（Linux / Windows）</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--line:#e2e5ea;--text:#1f2329;--muted:#6b7280;--accent:#2563eb;--ok:#16a34a;--err:#dc2626;--warn:#d97706}
 *{box-sizing:border-box}body{margin:0;font:14px/1.6 system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
 header{background:var(--card);border-bottom:1px solid var(--line);padding:12px 24px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 h1{font-size:17px;margin:0;font-weight:600}main{max-width:1240px;margin:20px auto;padding:0 16px;display:grid;gap:16px}
 section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 20px}
+section.hero{border:2px solid var(--accent);padding:20px 24px}
 h2{font-size:15px;margin:0 0 12px;font-weight:600}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 input,select,button{font:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:#fff;color:var(--text)}
 button{cursor:pointer;background:var(--accent);color:#fff;border-color:var(--accent)}
 button.secondary{background:#fff;color:var(--text);border-color:var(--line)}
+button.big{font-size:16px;font-weight:600;padding:10px 28px}
 button:disabled{opacity:.5;cursor:not-allowed}
 table{width:100%;border-collapse:collapse;margin-top:8px}
 th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);font-size:13px}
@@ -28,12 +30,18 @@ pre{background:#fafbfc;border:1px solid var(--line);border-radius:6px;padding:10
 label{display:inline-flex;align-items:center;gap:5px;font-size:13px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
 .hint{font-size:12px;color:var(--muted);margin-top:6px}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:12px 0}
+.kpi{background:#fafbfc;border:1px solid var(--line);border-radius:8px;padding:10px 14px}
+.kpi .k{font-size:12px;color:var(--muted)}.kpi .v{font-size:16px;font-weight:600;margin-top:2px}
+.banner{padding:10px 14px;border-radius:8px;margin-top:10px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af}
+.banner.err{background:#fef2f2;border-color:#fecaca;color:#991b1b}
+details summary{cursor:pointer;font-size:14px;font-weight:600}
 </style>
 </head>
 <body>
 <header>
-  <h1>局域网 Linux 系统同传管理台</h1>
-  <span class="muted">全量同传 · UEFI + GPT</span>
+  <h1>局域网系统同传管理台</h1>
+  <span class="muted">Linux / Windows · 同型号成组 · 全量 / CDC 增量</span>
   <div class="row" style="margin-left:auto">
     <label>管理 Token <input id="token" type="password" placeholder="config.yaml 中的 token" style="width:180px"></label>
     <button class="secondary" id="saveToken">保存</button>
@@ -41,25 +49,60 @@ label{display:inline-flex;align-items:center;gap:5px;font-size:13px}
   </div>
 </header>
 <main>
-<section>
-  <h2>1. 在线机器 <button class="secondary" id="refreshMachines" style="float:right">刷新</button></h2>
-  <table id="machinesTable"><thead><tr><th>MAC</th><th>IP</th><th>磁盘</th><th>容量</th><th>状态</th><th>当前版本</th><th>最后上报</th></tr></thead><tbody></tbody></table>
-</section>
-
-<section>
-  <h2>2. 镜像管理</h2>
+<section class="hero">
+  <h2>一键同传（同组同镜像，不同型号各走各的）</h2>
   <div class="row">
-    <input id="imgName" placeholder="镜像名，如 linux" style="width:130px">
-    <input id="imgVersion" placeholder="版本，如 v1" style="width:110px">
-    <input id="imgPath" placeholder="镜像目录绝对路径，如 /opt/clone/images/linux-v1" style="width:340px">
-    <button id="addImage">登记镜像</button>
-    <span class="hint">目录内需有 manifest.json、efi.vfat.img、root.ext4.img（由 make-image.sh 生成）</span>
+    <label>型号组 <select id="oneClickGroup" style="min-width:220px"></select></label>
+    <label>下发模式 <select id="oneClickMode">
+      <option value="auto">自动（推荐：有版本用增量，否则全量）</option>
+      <option value="full">全量</option>
+      <option value="delta">增量（CDC）</option>
+    </select></label>
+    <button class="big" id="oneClickStart">开始同传</button>
+    <button class="secondary" id="scanImages">扫描镜像</button>
   </div>
-  <table id="imagesTable"><thead><tr><th>ID</th><th>名称</th><th>版本</th><th>OS</th><th>路径</th><th>创建时间</th></tr></thead><tbody></tbody></table>
+  <div class="summary" id="groupSummary"></div>
+  <div id="oneClickResult"></div>
+  <div class="hint">目标机 PXE 启动后自动读取 DMI 型号入组；同组机器自动全选、自动预检磁盘容量、自动创建并启动组播。硬盘容量不同时数据分区自动吸收剩余空间。</div>
 </section>
 
 <section>
-  <h2>3. 创建并启动同传任务</h2>
+  <h2>1. 型号组规则 <span class="muted" style="font-size:12px;font-weight:400">（不配置时按 DMI product_name 自动分组）</span></h2>
+  <div class="row">
+    <input id="grpName" placeholder="组名，如 lab-a" style="width:150px">
+    <input id="grpPattern" placeholder="DMI 关键字，多个用 | 分隔，如 ThinkCentre|M720t" style="width:340px">
+    <input id="grpDesc" placeholder="备注，可选" style="width:180px">
+    <button id="addGroup">保存规则</button>
+  </div>
+  <table id="groupsTable"><thead><tr><th>组名</th><th>DMI 匹配关键字</th><th>备注</th><th>操作</th></tr></thead><tbody></tbody></table>
+  <div class="hint">镜像的组由 make-image.sh 写入 manifest.json；目标机按 DMI 匹配到组后只接收同组镜像。</div>
+</section>
+
+<section>
+  <h2>2. 在线机器 <button class="secondary" id="refreshMachines" style="float:right">刷新</button></h2>
+  <div class="row" style="margin-bottom:8px">
+    <label>按组筛选 <select id="machineGroupFilter"><option value="">全部</option></select></label>
+  </div>
+  <table id="machinesTable"><thead><tr><th>MAC</th><th>型号组</th><th>DMI 型号</th><th>IP</th><th>容量</th><th>状态</th><th>当前版本</th><th>最后上报</th></tr></thead><tbody></tbody></table>
+</section>
+
+<section>
+  <h2>3. 镜像管理</h2>
+  <div class="row">
+    <input id="imgName" placeholder="镜像名，如 lab-a" style="width:140px">
+    <input id="imgVersion" placeholder="版本，如 v1" style="width:100px">
+    <input id="imgGroup" placeholder="型号组，留空按 manifest" style="width:150px">
+    <select id="imgOs"><option value="linux">linux</option><option value="windows">windows</option></select>
+    <input id="imgPath" placeholder="镜像目录（可留空，默认 <images_dir>/<名称>-<版本>）" style="width:300px">
+    <button id="addImage">登记镜像</button>
+  </div>
+  <table id="imagesTable"><thead><tr><th>ID</th><th>名称</th><th>版本</th><th>型号组</th><th>OS</th><th>路径</th><th>创建时间</th></tr></thead><tbody></tbody></table>
+</section>
+
+<details>
+<summary>高级：按目标机手动建任务与组播控制</summary>
+<section style="border:0;margin-top:12px">
+  <h2>4. 创建并启动同传任务</h2>
   <div class="row">
     <label>镜像 <select id="taskImage"></select></label>
     <label>模式 <select id="taskMode">
@@ -73,12 +116,13 @@ label{display:inline-flex;align-items:center;gap:5px;font-size:13px}
   <div class="row" style="margin-top:10px">
     <label>预期接收端数 <input id="minReceivers" type="number" min="1" value="1" style="width:80px"></label>
     <button id="startTask" disabled>启动 udp-sender 组播</button>
-    <span class="hint">借鉴 FOG 命名会话：可先启动并等待未注册机器上线，达到预期数量后自动开传；等待超时在 config.yaml 的 timeout_seconds 配置</span>
+    <span class="hint">可先启动并等待未注册机器上线，达到预期数量后自动开传。</span>
   </div>
 </section>
+</details>
 
 <section>
-  <h2>4. 任务看板 <button class="secondary" id="refreshTasks" style="float:right">刷新</button></h2>
+  <h2>5. 任务看板 <button class="secondary" id="refreshTasks" style="float:right">刷新</button></h2>
   <div class="row">
     <label>任务 <select id="taskSelect"></select></label>
     <button class="secondary" id="retryFailed">重试失败机器</button>
@@ -88,7 +132,7 @@ label{display:inline-flex;align-items:center;gap:5px;font-size:13px}
 </section>
 
 <section>
-  <h2>5. 事件日志 <button class="secondary" id="refreshLogs" style="float:right">刷新</button></h2>
+  <h2>6. 事件日志 <button class="secondary" id="refreshLogs" style="float:right">刷新</button></h2>
   <div class="row">
     <label>MAC <input id="logMac" placeholder="留空表示全部" style="width:180px"></label>
     <label>任务 ID <input id="logTask" placeholder="留空表示全部" style="width:100px"></label>
@@ -99,7 +143,7 @@ label{display:inline-flex;align-items:center;gap:5px;font-size:13px}
 <script>
 let token = localStorage.getItem('clone_token') || '';
 document.getElementById('token').value = token;
-let machines = [], images = [], tasks = [], currentTaskId = null;
+let machines = [], images = [], tasks = [], groups = [], currentTaskId = null;
 
 async function api(path, opts = {}) {
   const headers = Object.assign({'Content-Type': 'application/json'}, opts.headers || {});
@@ -116,54 +160,112 @@ function post(path, body) {
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-function fmtBytes(n) {
+function fmtGiB(n) {
   if (!n) return '-';
   return (n / 1024 / 1024 / 1024).toFixed(1) + ' GiB';
+}
+function groupOf(m) { return (m.group_name || 'default').toLowerCase(); }
+function allGroups() {
+  const s = new Set(['default']);
+  groups.forEach(g => s.add(g.name));
+  machines.forEach(m => { if (m.group_name) s.add(m.group_name); });
+  images.forEach(i => { if (i.group_name) s.add(i.group_name); });
+  return [...s].sort();
+}
+function latestImageFor(group) {
+  return images.find(i => (i.group_name || 'default').toLowerCase() === group) || null;
 }
 
 document.getElementById('saveToken').onclick = () => {
   token = document.getElementById('token').value.trim();
   localStorage.setItem('clone_token', token);
   alert('Token 已保存');
+  refreshAll().catch(()=>{});
 };
-document.getElementById('refreshAll').onclick = () => refreshAll();
-document.getElementById('refreshMachines').onclick = () => loadMachines();
-document.getElementById('refreshTasks').onclick = () => loadTaskDetail();
-document.getElementById('refreshLogs').onclick = () => loadLogs();
+document.getElementById('refreshAll').onclick = () => refreshAll().catch(e => alert('刷新失败：' + e.message));
+document.getElementById('refreshMachines').onclick = () => loadMachines().catch(()=>{});
+document.getElementById('refreshTasks').onclick = () => loadTaskDetail().catch(()=>{});
+document.getElementById('refreshLogs').onclick = () => loadLogs().catch(()=>{});
 
 async function refreshAll() {
-  await Promise.all([loadMachines(), loadImages(), loadTasks(), loadLogs()]);
+  await Promise.all([loadGroups(), loadMachines(), loadImages(), loadTasks(), loadLogs()]);
   if (currentTaskId) await loadTaskDetail(currentTaskId);
+}
+
+async function loadGroups() {
+  groups = await api('/api/groups');
+  const tb = document.querySelector('#groupsTable tbody');
+  tb.innerHTML = groups.map(g => `<tr>
+    <td><span class="badge">${esc(g.name)}</span></td>
+    <td>${esc(g.match_pattern || '<自动>')}</td>
+    <td>${esc(g.description || '-')}</td>
+    <td>${g.name === 'default' ? '-' : `<button class="secondary" onclick="delGroup('${esc(g.name)}')">删除</button>`}</td>
+  </tr>`).join('') || '<tr><td colspan="4" class="muted">未配置规则：按 DMI 型号自动分组</td></tr>';
+  syncGroupSelects();
+}
+
+function syncGroupSelects() {
+  const gs = allGroups();
+  const sel = document.getElementById('oneClickGroup');
+  const prev = sel.value;
+  sel.innerHTML = gs.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  if (prev && gs.includes(prev)) sel.value = prev;
+  const f = document.getElementById('machineGroupFilter');
+  f.innerHTML = '<option value="">全部</option>' + gs.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  if (prev && gs.includes(prev)) f.value = prev;
+  renderGroupSummary();
+}
+
+function renderGroupSummary() {
+  const g = document.getElementById('oneClickGroup').value || 'default';
+  const img = latestImageFor(g);
+  const ms = machines.filter(m => groupOf(m) === g);
+  const min = img && img.manifest_json ? (() => { try { return JSON.parse(img.manifest_json).min_disk_bytes || 0; } catch(e) { return 0; } })() : 0;
+  const small = ms.filter(m => min > 0 && m.capacity_bytes > 0 && m.capacity_bytes < min);
+  const el = document.getElementById('groupSummary');
+  el.innerHTML = `
+    <div class="kpi"><div class="k">该组最新镜像</div><div class="v">${img ? esc(img.name + '-' + img.version) + ' (' + esc(img.os) + ')' : '<span style="color:var(--err)">暂无镜像</span>'}</div></div>
+    <div class="kpi"><div class="k">同组目标机</div><div class="v">${ms.length} 台</div></div>
+    <div class="kpi"><div class="k">磁盘容量预检</div><div class="v">${small.length ? '<span style="color:var(--err)">' + small.length + ' 台容量不足</span>' : '<span style="color:var(--ok)">全部通过</span>'}</div></div>
+    <div class="kpi"><div class="k">最小磁盘需求</div><div class="v">${min ? fmtGiB(min) : '-'}</div></div>`;
+  document.getElementById('oneClickStart').disabled = !img || (ms.length - small.length) === 0;
 }
 
 async function loadMachines() {
   machines = await api('/api/machines');
+  const filter = document.getElementById('machineGroupFilter').value;
+  const shown = filter ? machines.filter(m => groupOf(m) === filter) : machines;
   const tb = document.querySelector('#machinesTable tbody');
-  tb.innerHTML = machines.map(m => `<tr>
-    <td>${esc(m.mac)}</td><td>${esc(m.ip)}</td><td>${esc(m.disk)}</td>
-    <td>${fmtBytes(m.capacity_bytes)}</td><td><span class="badge ${esc(m.status)}">${esc(m.status)}</span></td>
-    <td>${esc(m.current_image_version || '-')}</td><td>${esc(m.last_seen)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">暂无机器注册</td></tr>';
+  tb.innerHTML = shown.map(m => `<tr>
+    <td>${esc(m.mac)}</td><td><span class="badge">${esc(groupOf(m))}</span></td>
+    <td>${esc(m.model || '-')}</td><td>${esc(m.ip || '-')}</td>
+    <td>${fmtGiB(m.capacity_bytes)}</td>
+    <td><span class="badge ${esc(m.status)}">${esc(m.status)}</span></td>
+    <td>${esc(m.current_image_version || '-')}</td><td>${esc(m.last_seen || '-')}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">暂无机器注册</td></tr>';
   const checks = document.getElementById('targetChecks');
-  checks.innerHTML = machines.map(m => `<label><input type="checkbox" class="target-chk" value="${esc(m.mac)}"> ${esc(m.mac)} ${m.ip ? '(' + esc(m.ip) + ')' : ''}</label>`).join('') || '<span class="muted">暂无可选目标机</span>';
+  checks.innerHTML = machines.map(m => `<label><input type="checkbox" class="target-chk" value="${esc(m.mac)}"> ${esc(m.mac)} [${esc(groupOf(m))}]</label>`).join('') || '<span class="muted">暂无可选目标机</span>';
   document.getElementById('logMac').placeholder = '留空表示全部，例如 ' + (machines[0] ? machines[0].mac : 'aa:bb:cc:dd:ee:ff');
+  syncGroupSelects();
 }
 
 async function loadImages() {
   images = await api('/api/images');
   const tb = document.querySelector('#imagesTable tbody');
   tb.innerHTML = images.map(i => `<tr><td>${i.id}</td><td>${esc(i.name)}</td><td>${esc(i.version)}</td>
-    <td>${esc(i.os)}</td><td>${esc(i.path)}</td><td>${esc(i.created_at)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">暂无镜像</td></tr>';
+    <td><span class="badge">${esc(i.group_name || 'default')}</span></td>
+    <td>${esc(i.os)}</td><td>${esc(i.path)}</td><td>${esc(i.created_at)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">暂无镜像</td></tr>';
   const sel = document.getElementById('taskImage');
   const prev = sel.value;
-  sel.innerHTML = images.map(i => `<option value="${i.id}">${esc(i.name)}-${esc(i.version)} (${esc(i.os)})</option>`).join('');
+  sel.innerHTML = images.map(i => `<option value="${i.id}">${esc(i.group_name || 'default')} / ${esc(i.name)}-${esc(i.version)} (${esc(i.os)})</option>`).join('');
   if (prev) sel.value = prev;
+  syncGroupSelects();
 }
 
 async function loadTasks() {
   tasks = await api('/api/tasks');
   const sel = document.getElementById('taskSelect');
   sel.innerHTML = '<option value="">-- 选择任务 --</option>' + tasks.map(t =>
-    `<option value="${t.id}">#${t.id} ${esc(t.image_name)}-${esc(t.image_version)} [${esc(t.status)}]</option>`).join('');
+    `<option value="${t.id}">#${t.id} [${esc(t.group_name || 'default')}] ${esc(t.image_name)}-${esc(t.image_version)} [${esc(t.status)}]</option>`).join('');
   if (currentTaskId && tasks.some(t => t.id === currentTaskId)) sel.value = String(currentTaskId);
 }
 
@@ -175,7 +277,7 @@ async function loadTaskDetail(id) {
   const d = await api('/api/tasks/' + tid);
   let statusText = `任务 #${tid} 模式：${esc(d.task.mode)}，状态：${esc(d.task.status)}，创建于 ${esc(d.task.created_at)}`;
   if (d.delta_stats && d.delta_stats.saving_pct !== undefined) {
-    statusText += ` | 差异块 ${d.delta_stats.missing_chunks}/${d.delta_stats.total_chunks}，连续区段 ${d.delta_stats.extents}，传输 ${fmtBytes(d.delta_stats.delta_bytes)} / 全量 ${fmtBytes(d.delta_stats.full_bytes)}，节省 ${d.delta_stats.saving_pct}%`;
+    statusText += ` | 差异块 ${d.delta_stats.missing_chunks}/${d.delta_stats.total_chunks}，连续区段 ${d.delta_stats.extents}，传输 ${fmtGiB(d.delta_stats.delta_bytes)} / 全量 ${fmtGiB(d.delta_stats.full_bytes)}，节省 ${d.delta_stats.saving_pct}%`;
   }
   document.getElementById('taskStatus').textContent = statusText;
   const tb = document.querySelector('#targetsTable tbody');
@@ -199,15 +301,66 @@ async function loadLogs() {
     `[${e.ts}] ${e.mac || '-'} task=${e.task_id || '-'} ${e.stage || ''}: ${e.message || ''}`).join('\n') || '暂无日志';
 }
 
+document.getElementById('oneClickGroup').onchange = renderGroupSummary;
+document.getElementById('oneClickStart').onclick = async () => {
+  const group = document.getElementById('oneClickGroup').value;
+  const mode = document.getElementById('oneClickMode').value;
+  const box = document.getElementById('oneClickResult');
+  box.innerHTML = '';
+  try {
+    const r = await post('/api/tasks/one-click', {group, mode});
+    currentTaskId = r.task_id;
+    const skip = (r.skipped || []).length;
+    box.innerHTML = `<div class="banner">已下发：任务 #${r.task_id} · 组 [${esc(r.group)}] · 镜像 ${esc(r.image)} · 模式 ${esc(r.mode)} · ${r.targets} 台目标机${skip ? '（' + skip + ' 台因容量不足已跳过）' : ''}${r.delta_auto_start ? ' · 等待客户端上报索引后自动开传' : ''}</div>`;
+    await loadTasks(); await loadTaskDetail(r.task_id); await loadMachines();
+  } catch (e) {
+    box.innerHTML = `<div class="banner err">下发失败：${esc(e.message)}</div>`;
+  }
+};
+
+document.getElementById('scanImages').onclick = async () => {
+  try {
+    const r = await post('/api/images/scan', {});
+    await loadImages(); await loadGroups();
+    alert(`扫描完成：发现 ${r.scanned} 个镜像，新增 ${r.added} 个`);
+  } catch (e) { alert('扫描失败：' + e.message); }
+};
+
+document.getElementById('addGroup').onclick = async () => {
+  try {
+    await post('/api/groups', {
+      name: document.getElementById('grpName').value.trim(),
+      match_pattern: document.getElementById('grpPattern').value.trim(),
+      description: document.getElementById('grpDesc').value.trim()
+    });
+    document.getElementById('grpName').value = '';
+    document.getElementById('grpPattern').value = '';
+    document.getElementById('grpDesc').value = '';
+    await loadGroups();
+  } catch (e) { alert('保存失败：' + e.message); }
+};
+async function delGroup(name) {
+  if (!confirm('删除型号组规则 ' + name + '？')) return;
+  try {
+    const r = await fetch('/api/groups/' + encodeURIComponent(name), {method:'DELETE', headers:{'X-Token': token}});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    await loadGroups();
+  } catch (e) { alert('删除失败：' + e.message); }
+}
+
+document.getElementById('machineGroupFilter').onchange = () => loadMachines();
 document.getElementById('addImage').onclick = async () => {
   try {
-    const r = await post('/api/images', {
+    const body = {
       name: document.getElementById('imgName').value.trim(),
       version: document.getElementById('imgVersion').value.trim(),
-      path: document.getElementById('imgPath').value.trim(),
-      os: 'linux'
-    });
-    alert('镜像登记成功，ID=' + r.id);
+      os: document.getElementById('imgOs').value,
+      group: document.getElementById('imgGroup').value.trim() || undefined
+    };
+    const p = document.getElementById('imgPath').value.trim();
+    if (p) body.path = p;
+    const r = await post('/api/images', body);
+    alert('镜像登记成功，ID=' + r.id + '，组=' + r.group);
     await loadImages();
   } catch (e) { alert('登记失败：' + e.message); }
 };

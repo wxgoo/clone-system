@@ -11,6 +11,8 @@ pub struct Machine {
     pub status: Option<String>,
     pub current_image_version: Option<String>,
     pub last_seen: Option<String>,
+    pub group_name: Option<String>,
+    pub model: Option<String>,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Machine {
@@ -24,6 +26,8 @@ impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Machine {
             status: row.try_get("status")?,
             current_image_version: row.try_get("current_image_version")?,
             last_seen: row.try_get("last_seen")?,
+            group_name: row.try_get("group_name").ok().flatten(),
+            model: row.try_get("model").ok().flatten(),
         })
     }
 }
@@ -38,6 +42,7 @@ pub struct Image {
     pub manifest_json: Option<String>,
     pub sha256: Option<String>,
     pub created_at: Option<String>,
+    pub group_name: Option<String>,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Image {
@@ -51,6 +56,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for Image {
             manifest_json: row.try_get("manifest_json")?,
             sha256: row.try_get("sha256")?,
             created_at: row.try_get("created_at")?,
+            group_name: row.try_get("group_name").ok().flatten(),
         })
     }
 }
@@ -142,12 +148,134 @@ pub struct ManifestFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub os: Option<String>,
+    #[serde(default = "default_disk")]
     pub disk: String,
+    #[serde(default = "default_alignment")]
     pub alignment: String,
+    #[serde(default)]
     pub partitions: Vec<crate::config::PartitionSpec>,
     pub files: Vec<ManifestFile>,
+    /// 镜像所属型号组（由 make-image.sh --group 写入）
+    #[serde(default)]
+    pub group: Option<String>,
+    /// 目标盘最小容量（字节）；省略时按固定分区布局推算
+    #[serde(default)]
+    pub min_disk_bytes: Option<i64>,
+}
+
+impl Manifest {
+    /// 计算固定分区布局所需的最小磁盘字节数（含 GPT 尾部余量）
+    /// "rest" 分区自动吸收剩余空间，因此不计入最小需求，支持同型号不同容量硬盘。
+    pub fn min_disk_bytes_required(&self) -> i64 {
+        if let Some(v) = self.min_disk_bytes {
+            if v > 0 {
+                return v;
+            }
+        }
+        let align = 1024 * 1024i64;
+        let mut max_end = align;
+        for p in &self.partitions {
+            let start = parse_size(p.start.as_deref().unwrap_or("")).unwrap_or(0);
+            let base = if start > 0 { start } else { max_end };
+            if start > 0 {
+                max_end = max_end.max(start);
+            }
+            let s = p.size.trim();
+            if s.is_empty() || s == "rest" || s == "0" {
+                continue;
+            }
+            if let Some(sz) = parse_size(s) {
+                max_end = max_end.max(base + sz);
+            }
+        }
+        max_end + align
+    }
+}
+
+/// 解析 sgdisk 风格容量："300M" / "300MiB" / "100G" / "1MiB" / 裸字节
+pub fn parse_size(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let idx = match s.find(|c: char| !c.is_ascii_digit() && c != '.') {
+        Some(i) => i,
+        None => return s.parse::<i64>().ok(),
+    };
+    let num: f64 = s[..idx].parse().ok()?;
+    let unit = s[idx..].trim().to_ascii_lowercase();
+    let mult = match unit.as_str() {
+        "" | "b" | "byte" | "bytes" => 1f64,
+        "k" | "kb" | "kib" => 1024f64,
+        "m" | "mb" | "mib" => 1024f64 * 1024f64,
+        "g" | "gb" | "gib" => 1024f64 * 1024f64 * 1024f64,
+        "t" | "tb" | "tib" => 1024f64 * 1024f64 * 1024f64 * 1024f64,
+        _ => return None,
+    };
+    Some((num * mult).round() as i64)
+}
+
+fn default_disk() -> String {
+    "/dev/sda".into()
+}
+
+fn default_alignment() -> String {
+    "1MiB".into()
 }
 
 pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_size_units() {
+        let m = 1024 * 1024;
+        assert_eq!(parse_size("300M"), Some(300 * m));
+        assert_eq!(parse_size("300MiB"), Some(300 * m));
+        assert_eq!(parse_size("100G"), Some(100 * 1024 * m));
+        assert_eq!(parse_size("1MiB"), Some(m));
+        assert_eq!(parse_size("1048576"), Some(m));
+        assert_eq!(parse_size("rest"), None);
+    }
+
+    #[test]
+    fn min_disk_ignores_rest_partition() {
+        let m = 1024 * 1024i64;
+        let manifest = Manifest {
+            os: Some("windows".into()),
+            disk: "/dev/sda".into(),
+            alignment: "1MiB".into(),
+            group: None,
+            min_disk_bytes: None,
+            files: vec![],
+            partitions: vec![
+                crate::config::PartitionSpec {
+                    index: 1, part_type: "EF00".into(), start: Some("1MiB".into()),
+                    size: "300M".into(), fs: "vfat".into(), label: "EFI".into(),
+                    restore: true, image: Some("efi.vfat.img".into()), format: None,
+                },
+                crate::config::PartitionSpec {
+                    index: 2, part_type: "0C01".into(), start: Some("304MiB".into()),
+                    size: "16M".into(), fs: "none".into(), label: "MSR".into(),
+                    restore: false, image: None, format: Some(false),
+                },
+                crate::config::PartitionSpec {
+                    index: 3, part_type: "0700".into(), start: Some("320MiB".into()),
+                    size: "100G".into(), fs: "ntfs".into(), label: "Windows".into(),
+                    restore: true, image: Some("win.ntfs.img".into()), format: None,
+                },
+                crate::config::PartitionSpec {
+                    index: 4, part_type: "0700".into(), start: None,
+                    size: "rest".into(), fs: "ntfs".into(), label: "Data".into(),
+                    restore: false, image: None, format: Some(true),
+                },
+            ],
+        };
+        let min = manifest.min_disk_bytes_required();
+        assert_eq!(min, 320 * m + 100 * 1024 * m + m);
+    }
 }

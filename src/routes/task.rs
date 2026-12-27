@@ -72,11 +72,38 @@ pub async fn get_task(
     };
     let streams = build_streams_for_image(&state.config, &image, &manifest);
     let target_version = format!("{}-{}", image.name, image.version);
+    let img_group = image.group_name.as_deref().unwrap_or("default").to_lowercase();
+    let mgroup: Option<String> = sqlx::query_scalar("SELECT group_name FROM machines WHERE mac = ?")
+        .bind(&q.mac)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+    let client_group = mgroup.as_deref().unwrap_or("default").to_lowercase();
+    if img_group != "default" && client_group != "default" && img_group != client_group {
+        let msg = format!(
+            "型号组不匹配：本机 [{}]，任务镜像 [{}]，已拒绝下发以防混发",
+            client_group, img_group
+        );
+        let _ = sqlx::query(
+            "INSERT INTO events(mac, task_id, stage, message, ts) VALUES (?, ?, 'group_mismatch', ?, ?)",
+        )
+        .bind(&q.mac)
+        .bind(task_id)
+        .bind(&msg)
+        .bind(crate::models::now_iso())
+        .execute(&state.pool)
+        .await;
+        return Json(json!({"pending": false, "error": msg})).into_response();
+    }
 
     Json(json!({
         "pending": true,
         "task_id": task_id,
         "mode": mode,
+        "group": img_group,
+        "min_disk_bytes": manifest.min_disk_bytes_required(),
         "target_version": target_version,
         "manifest": manifest,
         "udp": {

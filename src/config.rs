@@ -1,8 +1,16 @@
 use serde::Deserialize;
 use std::path::Path;
 
-#[allow(dead_code)]
-#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct GroupConfig {
+    pub name: String,
+    /// DMI 型号关键字，多个用 | 分隔，任一命中即归入该组
+    #[serde(default)]
+    pub match_pattern: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub server: ServerConfig,
@@ -11,6 +19,9 @@ pub struct Config {
     pub udpcast: UdpcastConfig,
     #[serde(default)]
     pub delta: DeltaConfig,
+    /// 型号组初始规则；运行时可通过 /api/groups 动态维护
+    #[serde(default)]
+    pub groups: Vec<GroupConfig>,
     pub partition_template: PartitionTemplate,
 }
 

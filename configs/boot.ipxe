@@ -1,5 +1,7 @@
 #!ipxe
 # 由 deploy.sh 根据 config/config.yaml 渲染
+# 默认不指定 clone_group：客户端读取 DMI 型号自动归入对应型号组，各组使用各自镜像。
+# 若需临时覆盖，可在下方内核参数追加 clone_group=<组名>
 set server __PUBLIC_IP__
 kernel http://${server}/boot/vmlinuz clone_server=http://${server}:__PORT__ clone_token=__TOKEN__ clone_iface=__IFACE__ quiet
 initrd http://${server}/boot/initramfs

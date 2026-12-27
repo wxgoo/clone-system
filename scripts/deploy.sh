@@ -100,11 +100,33 @@ elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 
   firewall-cmd --reload
 fi
 
-# 编译管理端
-cd "$ROOT_DIR"
-cargo build --release
-cp target/release/clone-server "$INSTALL_DIR/bin/clone-server"
-cp target/release/clone-cdc "$INSTALL_DIR/bin/clone-cdc"
+# 管理端二进制：优先使用 dist/ 预编译产物，管理机无需安装 Rust
+if [ -x "$ROOT_DIR/dist/clone-server.linux" ] && [ -x "$ROOT_DIR/dist/clone-cdc" ]; then
+  echo "使用 dist/ 预编译产物（免编译）"
+  cp "$ROOT_DIR/dist/clone-server.linux" "$INSTALL_DIR/bin/clone-server"
+  cp "$ROOT_DIR/dist/clone-cdc" "$INSTALL_DIR/bin/clone-cdc"
+elif [ -x "$ROOT_DIR/target/release/clone-server" ] && [ -x "$ROOT_DIR/target/release/clone-cdc" ]; then
+  cp "$ROOT_DIR/target/release/clone-server" "$INSTALL_DIR/bin/clone-server"
+  cp "$ROOT_DIR/target/release/clone-cdc" "$INSTALL_DIR/bin/clone-cdc"
+else
+  echo "未找到预编译产物，使用 cargo 编译管理端..."
+  cd "$ROOT_DIR"
+  cargo build --release
+  cp target/release/clone-server "$INSTALL_DIR/bin/clone-server"
+  cp target/release/clone-cdc "$INSTALL_DIR/bin/clone-cdc"
+fi
+chmod +x "$INSTALL_DIR/bin/clone-server" "$INSTALL_DIR/bin/clone-cdc"
+
+# 预编译 PXE 引导文件
+if [ -f "$ROOT_DIR/dist/vmlinuz" ]; then
+  cp "$ROOT_DIR/dist/vmlinuz" "$HTTP_ROOT/vmlinuz"
+fi
+if [ -f "$ROOT_DIR/dist/initramfs" ]; then
+  cp "$ROOT_DIR/dist/initramfs" "$HTTP_ROOT/initramfs"
+elif [ -f "$ROOT_DIR/dist/initramfs.part00" ]; then
+  cat "$ROOT_DIR"/dist/initramfs.part* > "$HTTP_ROOT/initramfs"
+  (cd "$ROOT_DIR/dist" && sha256sum -c initramfs.sha256)
+fi
 
 cat > /etc/systemd/system/clone-server.service <<EOF
 [Unit]

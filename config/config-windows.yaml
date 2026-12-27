@@ -28,6 +28,9 @@ delta:
   index_dir: cdc
   max_index_bytes: 268435456
 
+# 型号组：留空时直接用 DMI product_name 自动分组，不同型号各走各的镜像
+groups: []
+
 # Windows 10/11 UEFI + GPT target template
 # MSR(0C01) starts at 304MiB for 16MiB alignment; Windows(0700) starts at 320MiB
 # Master must disable BitLocker and run sysprep /generalize /oobe /shutdown first

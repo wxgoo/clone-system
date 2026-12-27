@@ -1,4 +1,4 @@
-use crate::models::{now_iso, Image, Task, TaskTarget};
+use crate::models::{now_iso, Image, Manifest, Task, TaskTarget};
 use crate::routes::{build_streams_for_image, err, load_manifest, ok};
 use crate::state::AppState;
 use crate::udpcast::{self, StreamSpec};
@@ -18,6 +18,19 @@ pub struct CreateTaskReq {
     pub image_version: String,
     pub targets: Vec<String>,
     pub mode: Option<String>,
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OneClickReq {
+    /// 型号组；省略时使用 default
+    pub group: Option<String>,
+    /// auto / full / delta；默认 auto
+    pub mode: Option<String>,
+    /// 指定镜像版本；省略时取该组最新镜像
+    pub image_name: Option<String>,
+    pub image_version: Option<String>,
+    pub min_receivers: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +45,10 @@ pub struct StartReq {
 
 struct Bundle {
     streams: Vec<(StreamSpec, usize)>,
+}
+
+fn norm_group(s: Option<&str>) -> String {
+    s.unwrap_or("").trim().to_lowercase()
 }
 
 async fn pending_counts(state: &AppState, task_id: i64) -> anyhow::Result<(usize, usize)> {
@@ -100,9 +117,157 @@ async fn load_bundle(
     Ok(Bundle { streams })
 }
 
+fn validate_manifest_files(image: &Image, manifest: &Manifest) -> Result<(), String> {
+    if manifest.files.is_empty() {
+        return Err("image directory has no .img files or manifest.json".into());
+    }
+    for f in &manifest.files {
+        let p = FsPath::new(&image.path).join(&f.name);
+        if !p.is_file() {
+            return Err(format!("image file missing: {}", p.display()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cdc_store(image: &Image) -> Result<(), String> {
+    let cdc = crate::routes::delta::load_cdc_manifest(image).map_err(|e| e.to_string())?;
+    let store = FsPath::new(&image.path).join(&cdc.chunk_dir);
+    if !store.is_dir() {
+        return Err("CDC 块仓库缺失：请先在母机用 make-image.sh 生成 cdc 索引与 chunks".into());
+    }
+    for rel in cdc.indexes.values() {
+        if !FsPath::new(&image.path).join(rel).is_file() {
+            return Err(format!("CDC 索引缺失: {}", rel));
+        }
+    }
+    Ok(())
+}
+
+async fn create_task_inner(
+    state: &AppState,
+    image: &Image,
+    mode: &str,
+    targets: &[String],
+) -> Result<i64, String> {
+    let manifest = load_manifest(&state.config, image).map_err(|e| e.to_string())?;
+    validate_manifest_files(image, &manifest)?;
+    if mode == "delta" {
+        validate_cdc_store(image)?;
+    }
+    let ts = now_iso();
+    let insert = sqlx::query(
+        r#"INSERT INTO tasks(image_id, mode, status, created_at) VALUES (?, ?, 'created', ?)"#,
+    )
+    .bind(image.id)
+    .bind(mode)
+    .bind(&ts)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let task_id = insert.last_insert_rowid();
+
+    let mut seen = HashSet::new();
+    for mac in targets {
+        let mac = mac.trim().to_lowercase();
+        if mac.is_empty() || !seen.insert(mac.clone()) {
+            continue;
+        }
+        let _ = sqlx::query(
+            r#"INSERT OR IGNORE INTO machines(mac, status, last_seen) VALUES (?, 'idle', ?)"#,
+        )
+        .bind(&mac)
+        .bind(&ts)
+        .execute(&state.pool)
+        .await;
+        sqlx::query(
+            r#"INSERT INTO task_targets(task_id, mac, status, mode, progress, updated_at)
+               VALUES (?, ?, 'pending', ?, 0, ?)"#,
+        )
+        .bind(task_id)
+        .bind(&mac)
+        .bind(mode)
+        .bind(&ts)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(task_id)
+}
+
+/// 型号隔离校验：禁止把 A 型号镜像下发给 B 型号机器
+async fn check_group_compat(
+    state: &AppState,
+    image: &Image,
+    targets: &[String],
+) -> Result<(), String> {
+    let img_group = norm_group(image.group_name.as_deref());
+    if img_group.is_empty() || img_group == "default" {
+        // 默认组镜像允许向下兼容未分组的旧机器
+        return Ok(());
+    }
+    let mut conflicts = Vec::new();
+    for mac in targets {
+        let mac = mac.trim().to_lowercase();
+        let row = sqlx::query("SELECT group_name FROM machines WHERE mac = ?")
+            .bind(&mac)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+        let mgroup = row
+            .and_then(|r| r.get::<Option<String>, _>("group_name"))
+            .map(|g| norm_group(Some(&g)))
+            .unwrap_or_default();
+        if !mgroup.is_empty() && mgroup != "default" && mgroup != img_group {
+            conflicts.push(format!("{}({})", mac, mgroup));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "型号组不匹配：镜像属于 [{}]，但以下机器属于其他组，已阻止混发：{}",
+            img_group,
+            conflicts.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn spawn_delta_auto_start(state: AppState, task_id: i64) {
+    tokio::spawn(async move {
+        for _ in 0..450 {
+            if let Ok(bundle) = load_bundle(&state, task_id, None).await {
+                let receivers = bundle.streams.iter().map(|(_, n)| *n).max().unwrap_or(0);
+                if udpcast::start_task(&state, task_id, bundle.streams)
+                    .await
+                    .is_ok()
+                {
+                    let ts = now_iso();
+                    let _ = sqlx::query(
+                        "UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?",
+                    )
+                    .bind(&ts)
+                    .bind(task_id)
+                    .execute(&state.pool)
+                    .await;
+                    tracing::info!(
+                        "one-click delta auto started task={} receivers={}",
+                        task_id,
+                        receivers
+                    );
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        tracing::warn!("one-click delta auto start timed out for task={}", task_id);
+    });
+}
+
 pub async fn list_tasks(State(state): State<AppState>) -> impl IntoResponse {
     let rows = sqlx::query(
-        r#"SELECT t.*, i.name AS image_name, i.version AS image_version
+        r#"SELECT t.*, i.name AS image_name, i.version AS image_version,
+                  i.group_name AS group_name
            FROM tasks t LEFT JOIN images i ON i.id = t.image_id
            ORDER BY t.id DESC LIMIT 200"#,
     )
@@ -119,6 +284,7 @@ pub async fn list_tasks(State(state): State<AppState>) -> impl IntoResponse {
                         "image_id": r.get::<i64, _>("image_id"),
                         "image_name": r.get::<Option<String>, _>("image_name"),
                         "image_version": r.get::<Option<String>, _>("image_version"),
+                        "group_name": r.get::<Option<String>, _>("group_name"),
                         "mode": r.get::<String, _>("mode"),
                         "status": r.get::<String, _>("status"),
                         "created_at": r.get::<Option<String>, _>("created_at"),
@@ -167,96 +333,169 @@ pub async fn create_task(
         }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
+    if let Err(msg) = check_group_compat(&state, &image, &req.targets).await {
+        return err(StatusCode::BAD_REQUEST, msg).into_response();
+    }
+    match create_task_inner(&state, &image, &mode, &req.targets).await {
+        Ok(task_id) => Json(json!({"ok": true, "task_id": task_id})).into_response(),
+        Err(msg) => err(StatusCode::BAD_REQUEST, msg).into_response(),
+    }
+}
+
+/// 一键同传：按型号组自动选最新镜像与全部在线机器、预检磁盘容量、自动创建并开传。
+pub async fn one_click_task(
+    State(state): State<AppState>,
+    Json(req): Json<OneClickReq>,
+) -> impl IntoResponse {
+    let group = norm_group(req.group.as_deref());
+    let image = if let (Some(n), Some(v)) = (&req.image_name, &req.image_version) {
+        sqlx::query_as::<_, Image>("SELECT * FROM images WHERE name = ? AND version = ?")
+            .bind(n)
+            .bind(v)
+            .fetch_optional(&state.pool)
+            .await
+    } else if group.is_empty() || group == "default" {
+        sqlx::query_as::<_, Image>("SELECT * FROM images ORDER BY id DESC LIMIT 1")
+            .fetch_optional(&state.pool)
+            .await
+    } else {
+        sqlx::query_as::<_, Image>(
+            "SELECT * FROM images WHERE lower(COALESCE(group_name, 'default')) = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(&group)
+        .fetch_optional(&state.pool)
+        .await
+    };
+    let image = match image {
+        Ok(Some(i)) => i,
+        Ok(None) => {
+            return err(
+                StatusCode::NOT_FOUND,
+                format!("型号组 [{}] 尚无可用镜像，请先制作并扫描镜像", group),
+            )
+            .into_response()
+        }
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let img_group = norm_group(image.group_name.as_deref());
+    let effective_group = if img_group.is_empty() { "default".to_string() } else { img_group };
 
     let manifest = match load_manifest(&state.config, &image) {
         Ok(m) => m,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if manifest.files.is_empty() {
+    let min_disk = manifest.min_disk_bytes_required();
+
+    let rows = match sqlx::query(
+        "SELECT mac, capacity_bytes, current_image_version, group_name FROM machines ORDER BY mac ASC",
+    )
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let mut targets = Vec::new();
+    let mut skipped = Vec::new();
+    let mut all_have_version = true;
+    for r in rows {
+        let mac: String = r.get("mac");
+        let mgroup = norm_group(r.get::<Option<String>, _>("group_name").as_deref());
+        if !effective_group.is_empty()
+            && effective_group != "default"
+            && !mgroup.is_empty()
+            && mgroup != "default"
+            && mgroup != effective_group
+        {
+            continue;
+        }
+        let cap: Option<i64> = r.get("capacity_bytes");
+        if let Some(c) = cap {
+            if c > 0 && c < min_disk {
+                skipped.push(json!({"mac": mac, "reason": "磁盘容量不足", "capacity_bytes": c, "min_disk_bytes": min_disk}));
+                continue;
+            }
+        }
+        let ver: Option<String> = r.get("current_image_version");
+        if ver.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            all_have_version = false;
+        }
+        targets.push(mac);
+    }
+    if targets.is_empty() {
         return err(
             StatusCode::BAD_REQUEST,
-            "image directory has no .img files or manifest.json",
+            format!("型号组 [{}] 没有可下发的目标机（或磁盘容量均不足，最小需要 {} GiB）", effective_group, min_disk as f64 / 1024.0 / 1024.0 / 1024.0),
         )
         .into_response();
     }
-    for f in &manifest.files {
-        let p = FsPath::new(&image.path).join(&f.name);
-        if !p.is_file() {
-            return err(
-                StatusCode::BAD_REQUEST,
-                format!("image file missing: {}", p.display()),
-            )
-            .into_response();
+
+    let mode = match req.mode.as_deref().unwrap_or("auto") {
+        "full" => "full",
+        "delta" => "delta",
+        "auto" => {
+            if state.config.delta.enabled && all_have_version {
+                "delta"
+            } else {
+                "full"
+            }
         }
+        other => return err(StatusCode::BAD_REQUEST, format!("未知模式 {}", other)).into_response(),
+    };
+    if mode == "delta" && !state.config.delta.enabled {
+        return err(StatusCode::BAD_REQUEST, "delta 模式未启用").into_response();
     }
-    if mode == "delta" {
-        match crate::routes::delta::load_cdc_manifest(&image) {
-            Ok(cdc) => {
-                let store = FsPath::new(&image.path).join(&cdc.chunk_dir);
-                if !store.is_dir() {
-                    return err(
-                        StatusCode::BAD_REQUEST,
-                        "CDC 块仓库缺失：请先在母机用 make-image.sh 生成 cdc 索引与 chunks",
-                    )
-                    .into_response();
-                }
-                for rel in cdc.indexes.values() {
-                    if !FsPath::new(&image.path).join(rel).is_file() {
-                        return err(
-                            StatusCode::BAD_REQUEST,
-                            format!("CDC 索引缺失: {}", rel),
+
+    let task_id = match create_task_inner(&state, &image, mode, &targets).await {
+        Ok(id) => id,
+        Err(msg) => return err(StatusCode::BAD_REQUEST, msg).into_response(),
+    };
+
+    let receivers: Option<usize> = if mode == "delta" {
+        spawn_delta_auto_start(state.clone(), task_id);
+        None
+    } else {
+        match load_bundle(&state, task_id, req.min_receivers).await {
+            Ok(bundle) => {
+                let receivers = bundle.streams.iter().map(|(_, n)| *n).max().unwrap_or(0);
+                match udpcast::start_task(&state, task_id, bundle.streams).await {
+                    Ok(_) => {
+                        let ts = now_iso();
+                        let _ = sqlx::query(
+                            "UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?",
                         )
-                        .into_response();
+                        .bind(&ts)
+                        .bind(task_id)
+                        .execute(&state.pool)
+                        .await;
+                        Some(receivers)
+                    }
+                    Err(e) => {
+                        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("组播启动失败: {}", e))
+                            .into_response()
                     }
                 }
             }
-            Err(e) => return err(StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+            Err(e) => {
+                return err(StatusCode::INTERNAL_SERVER_ERROR, format!("构建组播流失败: {}", e))
+                    .into_response()
+            }
         }
-    }
-
-    let ts = now_iso();
-    let insert = sqlx::query(
-        r#"INSERT INTO tasks(image_id, mode, status, created_at) VALUES (?, ?, 'created', ?)"#,
-    )
-    .bind(image.id)
-    .bind(&mode)
-    .bind(&ts)
-    .execute(&state.pool)
-    .await;
-    let task_id = match insert {
-        Ok(r) => r.last_insert_rowid(),
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
 
-    let mut seen = HashSet::new();
-    for mac in &req.targets {
-        let mac = mac.trim().to_lowercase();
-        if mac.is_empty() || !seen.insert(mac.clone()) {
-            continue;
-        }
-        let _ = sqlx::query(
-            r#"INSERT OR IGNORE INTO machines(mac, status, last_seen) VALUES (?, 'idle', ?)"#,
-        )
-        .bind(&mac)
-        .bind(&ts)
-        .execute(&state.pool)
-        .await;
-        if let Err(e) = sqlx::query(
-            r#"INSERT INTO task_targets(task_id, mac, status, mode, progress, updated_at)
-               VALUES (?, ?, 'pending', ?, 0, ?)"#,
-        )
-        .bind(task_id)
-        .bind(&mac)
-        .bind(&mode)
-        .bind(&ts)
-        .execute(&state.pool)
-        .await
-        {
-            return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
-        }
-    }
-
-    Json(json!({"ok": true, "task_id": task_id})).into_response()
+    Json(json!({
+        "ok": true,
+        "task_id": task_id,
+        "group": effective_group,
+        "image": format!("{}-{}", image.name, image.version),
+        "mode": mode,
+        "targets": targets.len(),
+        "min_disk_bytes": min_disk,
+        "skipped": skipped,
+        "receivers": receivers,
+        "delta_auto_start": mode == "delta"
+    }))
+    .into_response()
 }
 
 pub async fn get_task_detail(

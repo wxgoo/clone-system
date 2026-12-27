@@ -29,6 +29,14 @@ delta:
   index_dir: cdc
   max_index_bytes: 268435456
 
+# 型号组：把 DMI 型号关键字映射到镜像组，不同型号各走各的镜像。
+# 留空时直接用 DMI product_name 作为组名（零配置自动分组），也可在 Web 管理台动态维护。
+# 示例：
+# groups:
+#   - {name: lab-a, match_pattern: "ThinkCentre|M720t", description: "A 批机房"}
+#   - {name: lab-b, match_pattern: "OptiPlex|7090", description: "B 批机房"}
+groups: []
+
 # 目标机为 Linux（UEFI + GPT），EFI 分区兼作版本文件载体，避免依赖 ntfs-3g
 partition_template:
   os: linux

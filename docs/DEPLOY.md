@@ -2,6 +2,8 @@
 
 支持 Debian 12 / Ubuntu 22.04+ / Rocky 9 / Alma 9（x86_64）。目标机为 Linux 或 Windows 10/11（UEFI，Secure Boot 关闭，GPT）。
 
+> **傻瓜式一键部署**：若已拿到随仓库保存的 `dist/` 预编译产物，直接在项目目录执行 `sh scripts/setup.sh`，它会自动探测网卡/IP/网关、生成 Token、渲染配置、安装服务并运行自检，无需手工编辑 YAML 或安装 Rust。下方为手工部署步骤，供需要精细控制时使用。
+
 ## 1. 规划网络
 
 编辑 `config/config.yaml`：

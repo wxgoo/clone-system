@@ -21,6 +21,9 @@ TARGET_VERSION=""
 FILES_JSON=""
 OS="linux"
 BOOT_FILE="EFI/BOOT/BOOTX64.EFI"
+CLIENT_GROUP=""
+CLIENT_MODEL=""
+OVERRIDE_GROUP=""
 
 # 从 /proc/cmdline 或 /etc/clone.conf 读取管理机地址与 token
 if [ -f /etc/clone.conf ]; then
@@ -32,6 +35,7 @@ for p in $(cat /proc/cmdline); do
     clone_token=*)  TOKEN="${p#clone_token=}" ;;
     clone_disk=*)   DISK="${p#clone_disk=}" ;;
     clone_iface=*)  IFACE="${p#clone_iface=}" ;;
+    clone_group=*)  OVERRIDE_GROUP="${p#clone_group=}" ;;
   esac
 done
 SERVER="${SERVER%/}"
@@ -82,6 +86,54 @@ recv_stream() {
     fi
   fi
   return 0
+}
+
+size_to_bytes() {
+  s=$(printf '%s' "$1" | tr -d '\r' | tr 'A-Z' 'a-z')
+  case "$s" in
+    ""|rest|0) echo 0; return 0 ;;
+  esac
+  num=$(printf '%s' "$s" | sed 's/[^0-9.]//g')
+  [ -n "$num" ] || { echo 0; return 0; }
+  case "$s" in
+    *tib|*tb|*t) mult=1099511627776 ;;
+    *gib|*gb|*g) mult=1073741824 ;;
+    *mib|*mb|*m) mult=1048576 ;;
+    *kib|*kb|*k) mult=1024 ;;
+    *) mult=1 ;;
+  esac
+  awk -v n="$num" -v m="$mult" 'BEGIN{printf "%d", (n*m)+0.5}'
+}
+
+# 收流前校验目标盘容量：固定分区必须放得下，rest 数据分区自动吸收容量差异
+check_disk_capacity() {
+  required=$(echo "$TASK_JSON" | jq -r '.min_disk_bytes // 0' 2>/dev/null || echo 0)
+  if [ -z "$required" ] || [ "$required" = "0" ]; then
+    max_end=1048576
+    while IFS='|' read -r idx start size; do
+      [ -n "$idx" ] || continue
+      st=$(size_to_bytes "$start")
+      base=$max_end
+      if [ "$st" -gt 0 ]; then
+        base=$st
+        [ "$st" -gt "$max_end" ] && max_end=$st
+      fi
+      sz=$(size_to_bytes "$size")
+      if [ "$sz" -gt 0 ]; then
+        end=$((base + sz))
+        [ "$end" -gt "$max_end" ] && max_end=$end
+      fi
+    done <<EOF
+$(echo "$PART_TMPL" | jq -r '.[] | "\(.index)|\(.start // "")|\(.size)"')
+EOF
+    required=$((max_end + 1048576))
+  fi
+  log "容量预检: 磁盘=$CAPACITY 最小需求=$required"
+  if [ "$CAPACITY" -lt "$required" ]; then
+    need_g=$(awk -v v="$required" 'BEGIN{printf "%.1f", v/1073741824}')
+    have_g=$(awk -v v="$CAPACITY" 'BEGIN{printf "%.1f", v/1073741824}')
+    die "目标盘容量不足：至少需要 ${need_g} GiB，当前 ${have_g} GiB；请换更大硬盘或核对镜像模板"
+  fi
 }
 
 #  EFI 分区兼作版本文件载体；Linux 与 Windows 的 ESP 引导文件不同
@@ -191,13 +243,25 @@ read_local_version() {
 read_local_version
 log "local version: ${CURRENT_VERSION:-<none>}"
 
+for dmi in sys_vendor product_name product_version board_name; do
+  [ -r "/sys/class/dmi/id/$dmi" ] || continue
+  v=$(tr -d '\0' < "/sys/class/dmi/id/$dmi" 2>/dev/null | tr -d '\r\n' | sed 's/^ *//;s/ *$//')
+  [ -n "$v" ] && CLIENT_MODEL="$CLIENT_MODEL $v"
+done
+CLIENT_MODEL=$(printf '%s' "$CLIENT_MODEL" | sed 's/^ *//;s/ *$//')
+log "dmi model: ${CLIENT_MODEL:-<unknown>} group override: ${OVERRIDE_GROUP:-<auto>}"
+
 REG_BODY=$(jq -nc --arg mac "$MAC" --arg ip "$(ip -4 -o addr show dev "$IFACE" | awk '{split($4,a,"/"); print a[1]; exit}')" \
   --arg disk "$DISK" --argjson capacity_bytes "$CAPACITY" --argjson uefi 1 \
   --arg current_image_version "$CURRENT_VERSION" \
-  '{mac:$mac,ip:$ip,disk:$disk,capacity_bytes:$capacity_bytes,uefi:$uefi,current_image_version:$current_image_version}')
+  --arg group "$OVERRIDE_GROUP" --arg model "$CLIENT_MODEL" \
+  '{mac:$mac,ip:$ip,disk:$disk,capacity_bytes:$capacity_bytes,uefi:$uefi,current_image_version:$current_image_version,group:$group,model:$model}')
 curl -fsS -m 15 -H 'Content-Type: application/json' -H "X-Token: $TOKEN" \
-  -d "$REG_BODY" "$SERVER/api/register" >>"$LOG" 2>&1 || die "POST /api/register 失败"
-report "registered" 5 "running" "客户端已注册，等待任务" ""
+  -d "$REG_BODY" -o /tmp/register.json "$SERVER/api/register" >>"$LOG" 2>&1 || die "POST /api/register 失败"
+cat /tmp/register.json >>"$LOG" 2>/dev/null || true
+CLIENT_GROUP=$(jq -r '.group // "default"' /tmp/register.json 2>/dev/null || echo default)
+log "registered group: $CLIENT_GROUP"
+report "registered" 5 "running" "客户端已注册，型号组 $CLIENT_GROUP，等待任务" ""
 
 # 轮询任务；delta 失败回退后再次轮询会拿到 full 模式任务
 poll_task() {
@@ -227,8 +291,12 @@ STREAMS_JSON=$(echo "$TASK_JSON" | jq -c '.streams')
 START_TIMEOUT=$(echo "$TASK_JSON" | jq -r '.start_timeout // 600')
 READY_TIMEOUT=$(echo "$TASK_JSON" | jq -r '.delta.ready_timeout // 900')
 set_os_boot_file
-log "got task=$TASK_ID mode=$MODE os=$OS target=$TARGET_VERSION start_timeout=$START_TIMEOUT"
+TASK_GROUP=$(echo "$TASK_JSON" | jq -r '.group // "default"')
+log "got task=$TASK_ID mode=$MODE os=$OS group=$TASK_GROUP target=$TARGET_VERSION start_timeout=$START_TIMEOUT"
 [ "$MODE" = "full" ] || [ "$MODE" = "delta" ] || die "不支持的模式 $MODE"
+if [ "$TASK_GROUP" != "default" ] && [ "$CLIENT_GROUP" != "default" ] && [ "$TASK_GROUP" != "$CLIENT_GROUP" ]; then
+  die "型号组不匹配：本机 [$CLIENT_GROUP]，任务镜像 [$TASK_GROUP]，已拒绝下发以防混发"
+fi
 
 mkdir -p /tmp/clone
 
@@ -293,6 +361,7 @@ run_delta() {
 
 # ---------------- full 全量流程 ----------------
 run_full() {
+  check_disk_capacity
   report "receiving" 10 "running" "开始接收镜像" ""
   NEED_KB=$(echo "$FILES_JSON" | jq -r '[.[].size // 0] | add // 0' | awk '{printf "%d", $1/1024*1.15}')
   AVAIL_KB=$(awk '/MemAvailable/{print $2}' /proc/meminfo | head -n 1)

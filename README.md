@@ -22,7 +22,7 @@ clone-system/
 │   └── routes/delta.rs     # 索引上报、并集差异块计算、delta 包生成
 ├── static/index.html       # Web 管理台
 ├── initramfs/              # init、clone-client.sh、build.sh（Alpine 3.20 容器内构建）
-├── scripts/                # make-image.sh、build-initramfs.sh、deploy.sh、acceptance-test.sh（全 POSIX sh）
+├── scripts/                # setup.sh（一键部署向导）、make-image.sh、build-initramfs.sh、deploy.sh、acceptance-test.sh（全 POSIX sh）
 ├── configs/                # dnsmasq/boot.ipxe/nginx 模板
 ├── winpe-gui/              # 原生 Win32 GUI 源码（WinPE/Windows 母机封装助手，零外部依赖）
 ├── dist/                   # 预编译产物：clone-server.linux、clone-cdc、vmlinuz、initramfs、clone-sysprep-gui.exe
@@ -31,30 +31,25 @@ clone-system/
 
 完整端到端操作步骤（含不用 WinPE 的母机封装、救援 Linux 制镜像、全量/增量下发与验收）见 **[docs/MANUAL.md](docs/MANUAL.md)**。
 
-## 快速开始
+## 快速开始（L1 + L2 傻瓜式一键路径）
 
 ```sh
-# 0. 一键构建 PXE 启动文件（自动编译 musl 静态 clone-cdc + Alpine 容器构建 initramfs）
-SERVER=http://192.168.10.1:8000 TOKEN=change-me sh scripts/build-initramfs.sh
+# 1. 管理机一键部署：自动探测网卡/IP/网关、生成 Token、免编译使用 dist/ 产物、装服务并自检
+sh scripts/setup.sh
 
-# 1. 部署管理机（会编译 clone-server 与 clone-cdc 到 /opt/clone/bin）
-sh scripts/deploy.sh
-sh scripts/acceptance-test.sh
-
-# 2. 制作 Linux 镜像并登记（在挂载母机盘的救援环境）
-sh scripts/make-image.sh --name linux --version v1 --os linux --disk /dev/sda \
+# 2. 母机在线封装后关机，在救援 Linux 中制镜像（省略 --group 时自动按母机 DMI 型号分组）
+sh scripts/make-image.sh --name lab-a --version v1 --os windows --disk /dev/sda \
   --cdc-bin /opt/clone/bin/clone-cdc \
-  --upload http://192.168.10.1:8000 change-me
+  --upload http://192.168.10.1:8000 <Token>
 
-# 或：制作 Windows 镜像（母机先按 docs/WINDOWS-SYSPREP.md 手工执行封装命令并关机）
-sh scripts/make-image.sh --name win11 --version v1 --os windows --disk /dev/sda \
-  --cdc-bin /opt/clone/bin/clone-cdc \
-  --upload http://192.168.10.1:8000 change-me
-
-# 3. Web 中创建任务（full 或 delta）→ 启动组播 → 目标机 PXE 启动
+# 3. Web 管理台输入 Token → 「扫描镜像」→「一键同传」选型号组 → 「开始同传」
 ```
 
+**同组同镜像，不同组各走各的**：目标机 PXE 启动后自动按 DMI 型号入组，只接收同组镜像；服务端与客户端双重校验，跨组混发会被拒绝。同组机器只有内存和硬盘容量不同时无需改配置——`Data` 分区自动吸收剩余空间，磁盘容量不足的机器在收流前自动排除。完整规则与手工路径见 **[docs/MANUAL.md](docs/MANUAL.md)**。
+
 Windows 目标机使用 `config/config-windows.yaml` 的分区模板；目标机分区表与文件系统均由镜像 `manifest.json` 驱动，同一管理机可同时服务 Linux 与 Windows 镜像。
+
+如需从源码重建 PXE 启动文件：`SERVER=http://192.168.10.1:8000 TOKEN=change-me sh scripts/build-initramfs.sh`（自动编译 musl 静态 `clone-cdc` + Alpine 3.20 容器构建 initramfs）。
 
 ### 预编译产物（dist/，已随仓库保存）
 

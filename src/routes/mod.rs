@@ -1,4 +1,5 @@
 pub mod delta;
+pub mod groups;
 pub mod images;
 pub mod logs;
 pub mod machines;
@@ -62,12 +63,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/register", axum::routing::post(register::register))
         .route("/task", get(task::get_task))
         .route("/report", axum::routing::post(report::report))
+        .route("/groups", get(groups::list_groups).post(groups::upsert_group))
+        .route("/groups/:name", axum::routing::delete(groups::delete_group))
         .route("/machines", get(machines::list_machines))
         .route("/images", get(images::list_images).post(images::create_image))
+        .route("/images/scan", axum::routing::post(images::scan_images))
         .route("/images/:id/diff", axum::routing::post(images::diff_image))
         .route("/delta/index", axum::routing::post(delta::submit_index))
         .route("/delta/ready", get(delta::delta_ready))
         .route("/tasks", get(tasks::list_tasks).post(tasks::create_task))
+        .route("/tasks/one-click", axum::routing::post(tasks::one_click_task))
         .route("/tasks/:id", get(tasks::get_task_detail))
         .route("/tasks/:id/start", axum::routing::post(tasks::start_task))
         .route("/tasks/:id/retry", axum::routing::post(tasks::retry_task))
@@ -112,6 +117,8 @@ pub fn load_manifest(cfg: &Config, image: &Image) -> anyhow::Result<Manifest> {
         alignment: cfg.partition_template.alignment.clone(),
         partitions: cfg.partition_template.partitions.clone(),
         files,
+        group: image.group_name.clone(),
+        min_disk_bytes: None,
     })
 }
 

@@ -22,7 +22,9 @@ pub async fn init_pool(db_url: &str) -> anyhow::Result<SqlitePool> {
             uefi INTEGER DEFAULT 1,
             status TEXT DEFAULT 'idle',
             current_image_version TEXT,
-            last_seen TEXT
+            last_seen TEXT,
+            group_name TEXT,
+            model TEXT
         )"#,
     )
     .execute(&pool)
@@ -42,7 +44,19 @@ pub async fn init_pool(db_url: &str) -> anyhow::Result<SqlitePool> {
             delta_path TEXT,
             delta_manifest_json TEXT,
             created_at TEXT,
+            group_name TEXT,
             UNIQUE(name, version)
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS groups(
+            name TEXT PRIMARY KEY,
+            match_pattern TEXT DEFAULT '',
+            description TEXT,
+            created_at TEXT
         )"#,
     )
     .execute(&pool)
@@ -103,6 +117,25 @@ pub async fn init_pool(db_url: &str) -> anyhow::Result<SqlitePool> {
     )
     .execute(&pool)
     .await?;
+
+    // 兼容旧库：按需补齐型号组相关列
+    for (table, column, decl) in [
+        ("machines", "group_name", "TEXT"),
+        ("machines", "model", "TEXT"),
+        ("images", "group_name", "TEXT"),
+    ] {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(&pool)
+        .await?;
+        if n == 0 {
+            let sql = format!("ALTER TABLE {} ADD COLUMN {} {}", table, column, decl);
+            sqlx::query(&sql).execute(&pool).await?;
+        }
+    }
 
     Ok(pool)
 }

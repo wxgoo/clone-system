@@ -1,15 +1,17 @@
 #!/bin/sh
 # 在母机（已按 Linux 或 Windows 目标规范安装并清理完毕）上制作全量同传镜像
 # 同时生成裸分区 CDC 块索引与去重块仓库，供 delta 增量同传使用
-# 用法：sh make-image.sh --name linux --version v1 --disk /dev/sda [--os linux|windows]
-#         [--out /opt/clone/images/linux-v1] [--cdc-bin /opt/clone/bin/clone-cdc]
+# 用法：sh make-image.sh --name lab-a --version v1 --disk /dev/sda [--os linux|windows]
+#         [--group lab-a] [--out /opt/clone/images/lab-a-v1] [--cdc-bin /opt/clone/bin/clone-cdc]
 #         [--upload http://192.168.10.1:8000 TOKEN]
+# 省略 --group 时自动读取母机 DMI 型号作为组名，与客户端自动分组一致。
 set -eu
 
 NAME=""
 VERSION=""
 OS="linux"
 DISK="/dev/sda"
+GROUP=""
 OUT_DIR=""
 UPLOAD_URL=""
 UPLOAD_TOKEN=""
@@ -21,6 +23,7 @@ while [ "$#" -gt 0 ]; do
     --version) VERSION="$2"; shift 2 ;;
     --os) OS="$2"; shift 2 ;;
     --disk) DISK="$2"; shift 2 ;;
+    --group) GROUP="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
     --cdc-bin) CDC_BIN="$2"; shift 2 ;;
     --upload) UPLOAD_URL="$2"; UPLOAD_TOKEN="${3:-}"; shift 3 ;;
@@ -35,6 +38,26 @@ esac
 
 [ -n "$NAME" ] && [ -n "$VERSION" ] || { echo "需要 --name 和 --version" >&2; exit 1; }
 [ -b "$DISK" ] || { echo "磁盘不存在: $DISK" >&2; exit 1; }
+
+if [ -z "$GROUP" ]; then
+  DMI=""
+  for f in sys_vendor product_name product_version board_name; do
+    [ -r "/sys/class/dmi/id/$f" ] || continue
+    v=$(tr -d '\0' < "/sys/class/dmi/id/$f" | tr -d '\r\n' | sed 's/^ *//;s/ *$//')
+    [ -n "$v" ] && DMI="$DMI $v"
+  done
+  GROUP=$(printf '%s' "$DMI" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]/-/g;s/^-*//;s/-*$//')
+  [ -n "$GROUP" ] || GROUP="default"
+fi
+GROUP=$(printf '%s' "$GROUP" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]/-/g;s/^-*//;s/-*$//')
+[ -n "$GROUP" ] || GROUP="default"
+
+if [ "$OS" = "windows" ]; then
+  MIN_DISK=$((320 * 1048576 + 100 * 1073741824 + 1048576))
+else
+  MIN_DISK=$((1048576 + 300 * 1048576 + 100 * 1073741824 + 1048576))
+fi
+echo "型号组: $GROUP，目标盘最小需求: $MIN_DISK 字节"
 OUT_DIR="${OUT_DIR:-/opt/clone/images/${NAME}-${VERSION}}"
 STAGE_DIR="${OUT_DIR}.staging"
 case "$OUT_DIR" in ''|/|/opt/clone/images) echo "输出目录不安全: $OUT_DIR" >&2; exit 1 ;; esac
@@ -134,13 +157,16 @@ SYS_SIZE=$(stat -c%s "$STAGE_DIR/$SYS_IMG")
 OVERALL_SHA=$(printf '%s\n%s\n' "$EFI_SHA" "$SYS_SHA" | sha256sum | awk '{print $1}')
 
 jq -n \
-  --arg os "$OS" --arg disk "$DISK" \
+  --arg name "$NAME" --arg version "$VERSION" --arg group "$GROUP" \
+  --arg os "$OS" --arg disk "$DISK" --argjson min_disk "$MIN_DISK" \
   --argjson parts "$PART_JSON" \
   --arg efi_img "$EFI_IMG" --arg efi_sha "$EFI_SHA" --argjson efi_size "$EFI_SIZE" \
   --arg sys_img "$SYS_IMG" --arg sys_sha "$SYS_SHA" --argjson sys_size "$SYS_SIZE" \
   --arg overall "$OVERALL_SHA" --argjson cdc "$CDC_JSON" \
   '{
+    name: $name, version: $version, group: $group,
     os: $os, disk: $disk, alignment: "1MiB", sha256: $overall,
+    min_disk_bytes: $min_disk,
     cdc: $cdc,
     partitions: $parts,
     files: [
@@ -159,8 +185,8 @@ cat "$OUT_DIR/manifest.json"
 if [ -n "$UPLOAD_URL" ]; then
   echo "登记镜像到 $UPLOAD_URL"
   curl -fsS -H 'Content-Type: application/json' -H "X-Token: $UPLOAD_TOKEN" \
-    -d "$(jq -nc --arg name "$NAME" --arg version "$VERSION" --arg os "$OS" --arg path "$OUT_DIR" \
-          '{name:$name,version:$version,os:$os,path:$path}')" \
+    -d "$(jq -nc --arg name "$NAME" --arg version "$VERSION" --arg os "$OS" --arg path "$OUT_DIR" --arg group "$GROUP" \
+          '{name:$name,version:$version,os:$os,path:$path,group:$group}')" \
     "$UPLOAD_URL/api/images"
   echo
 fi
