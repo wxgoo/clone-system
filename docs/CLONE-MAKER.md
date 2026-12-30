@@ -49,7 +49,8 @@ payload/
 | --- | --- |
 | 固件 | UEFI + GPT；**必须在 BIOS 中关闭 Secure Boot**（否则未签名 GRUB 无法启动） |
 | 权限 | 管理员身份运行安装器 |
-| 加密 | 系统盘若启用 BitLocker，先执行 `manage-bde -off C:` 并等待完全解密（`manage-bde -status C:` 显示「完全解密」） |
+| 加密 | 系统盘若启用 BitLocker，先执行 `manage-bde -off C:` 并等待完全解密（`manage-bde -status C:` 显示「完全解密」）；否则 sysprep 报 `0x80310039`，「封装母机并关机」按钮也会提前拦截 |
+| Appx | 新版安装器在 sysprep 前自动读取 `setuperr.log` 并移除未为所有用户预配的每用户包（如 `MSTeams`），避免 `0x80073cf2`；也可按 `docs/WINDOWS-SYSPREP.md` 提前手工清理 |
 | 磁盘 | D 盘（NTFS）剩余空间需大于 System 分区实际占用量 + EFI 镜像 + CDC 块仓库；Windows 模板系统分区 100 GiB，建议 D 盘剩余 ≥ 已用系统空间 × 1.2 |
 | 分区 | 母机磁盘需符合 Windows 模板：EFI 300M + MSR 16M + Windows 100G + Data(rest)；即系统装在 C 盘、数据盘为 D 盘且在同一块物理盘上 |
 | 网络 | 母机与管理机同网段，能访问 `http://<管理机IP>:8000/health` |

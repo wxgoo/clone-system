@@ -16,6 +16,7 @@
 //!   --auto  RunOnce 自动模式：静默执行全部步骤并 sysprep 关机
 
 use std::ffi::c_void;
+use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -278,8 +279,26 @@ extern "system" {
     fn GetDlgItem(h_dlg: HWND, n_id_dlg_item: i32) -> HWND;
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LUID { low_part: u32, high_part: i32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LUID_AND_ATTRIBUTES { luid: LUID, attributes: u32 }
+#[repr(C)]
+struct TOKEN_PRIVILEGES { privilege_count: u32, privileges: [LUID_AND_ATTRIBUTES; 1] }
+
 #[link(name = "advapi32")]
 extern "system" {
+    fn LookupPrivilegeValueW(lp_system_name: LPCWSTR, lp_name: LPCWSTR, lp_luid: *mut LUID) -> BOOL;
+    fn AdjustTokenPrivileges(
+        token_handle: HANDLE,
+        disable_all_privileges: BOOL,
+        new_state: *const TOKEN_PRIVILEGES,
+        buffer_length: u32,
+        previous_state: *mut TOKEN_PRIVILEGES,
+        return_length: *mut u32,
+    ) -> BOOL;
     fn RegLoadKeyW(h_key: HKEY, lp_sub_key: LPCWSTR, lp_file: LPCWSTR) -> i32;
     fn RegUnLoadKeyW(h_key: HKEY, lp_sub_key: LPCWSTR) -> i32;
     fn RegCreateKeyExW(
@@ -700,7 +719,41 @@ fn step_cleanup_offline(app: &App, target: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 启用指定特权（WinPE 离线加载注册表 hive 必须启用 SeBackupPrivilege / SeRestorePrivilege，
+/// 否则 RegLoadKeyW 返回 1314 = ERROR_PRIVILEGE_NOT_HELD）
+fn enable_privilege(name: &str) -> Result<(), String> {
+    const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+    const SE_PRIVILEGE_ENABLED: u32 = 0x0002;
+    unsafe {
+        let mut token: HANDLE = ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) == 0 {
+            return Err(format!("OpenProcessToken 失败（错误码 {}）", std::io::Error::last_os_error().raw_os_error().unwrap_or(0)));
+        }
+        let mut luid = LUID { low_part: 0, high_part: 0 };
+        if LookupPrivilegeValueW(ptr::null(), wide(name).as_ptr(), &mut luid) == 0 {
+            CloseHandle(token);
+            return Err(format!("LookupPrivilegeValueW({}) 失败", name));
+        }
+        let tp = TOKEN_PRIVILEGES {
+            privilege_count: 1,
+            privileges: [LUID_AND_ATTRIBUTES { luid, attributes: SE_PRIVILEGE_ENABLED }],
+        };
+        let ok = AdjustTokenPrivileges(
+            token, 0, &tp, std::mem::size_of::<TOKEN_PRIVILEGES>() as u32,
+            ptr::null_mut(), ptr::null_mut(),
+        );
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        CloseHandle(token);
+        if ok == 0 || err != 0 {
+            return Err(format!("启用 {} 失败（错误码 {}）", name, err));
+        }
+        Ok(())
+    }
+}
+
 fn step_deploy_stage2(app: &App, target: &str) -> Result<(), String> {
+    enable_privilege("SeBackupPrivilege")?;
+    enable_privilege("SeRestorePrivilege")?;
     let dst = format!("{}\\Windows\\clone-sysprep.exe", target);
     let src = self_path();
     if src.to_lowercase() != dst.to_lowercase() {
@@ -717,7 +770,7 @@ fn step_deploy_stage2(app: &App, target: &str) -> Result<(), String> {
     unsafe {
         let rc = RegLoadKeyW(HKEY_LOCAL_MACHINE, wide(sub).as_ptr(), wide(&hive).as_ptr());
         if rc != 0 {
-            return Err(format!("RegLoadKeyW 失败，错误码 {}", rc));
+            return Err(format!("RegLoadKeyW 失败，错误码 {}（1314=缺少特权，需以管理员运行并启用 SeBackupPrivilege/SeRestorePrivilege；5=访问被拒，检查离线 hive 是否被占用）", rc));
         }
         let runonce = format!("{}\\Microsoft\\Windows\\CurrentVersion\\RunOnce", sub);
         let mut key: HKEY = ptr::null_mut();
@@ -834,14 +887,51 @@ fn step_accounts(app: &App) -> Result<(), String> {
     Ok(())
 }
 
+/// 从 sysprep 的 setuperr.log 提取"仅安装给某用户、未为所有用户预配"的 Appx 包名并移除，
+/// 避免 SysprepGeneralizeValidate 报 0x80073cf2 中止（典型如 MSTeams）
+fn clean_unprovisioned_appx(app: &App) {
+    let errlog = r"C:\Windows\System32\Sysprep\Panther\setuperr.log";
+    if !file_exists(errlog) {
+        return;
+    }
+    let text = match fs::read_to_string(errlog) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let mut pkgs: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if let Some(pos) = line.find("Package ") {
+            let rest = &line[pos + 8..];
+            if let Some(end) = rest.find(" was installed for a user") {
+                let pkg = rest[..end].trim().to_string();
+                if !pkg.is_empty() && !pkgs.contains(&pkg) {
+                    pkgs.push(pkg);
+                }
+            }
+        }
+    }
+    for pkg in pkgs {
+        app.log(&format!("检测到未为所有用户预配的 Appx 包 {}，先移除以避免 sysprep 0x80073cf2", pkg));
+        let cmd = format!(
+            "powershell -NoProfile -Command \"Get-AppxPackage -AllUsers -Name '{}' | Remove-AppxPackage -AllUsers\"",
+            pkg
+        );
+        let _ = run_command(&cmd, app, 180_000);
+    }
+}
+
 fn step_sysprep(app: &App, unattend: &str) -> Result<(), String> {
+    clean_unprovisioned_appx(app);
     let sysprep = format!("{}\\Sysprep\\sysprep.exe", system_dir());
     let mut cmd = format!("\"{}\" /generalize /oobe /shutdown", sysprep);
     if !unattend.trim().is_empty() && file_exists(unattend) {
         cmd.push_str(&format!(" /unattend:\"{}\"", unattend));
     }
     app.log("即将执行 sysprep，完成后母机将自动关机；随后从 PXE 启动进入救援 Linux 制作镜像");
-    let _ = run_command(&cmd, app, 5 * 60_000);
+    match run_command(&cmd, app, 5 * 60_000) {
+        Ok(0) | Err(_) => {}
+        Ok(rc) => app.log(&format!("[WARN] sysprep 退出码 {}，若未自动关机请查看 C:\\Windows\\System32\\Sysprep\\Panther\\setuperr.log", rc)),
+    }
     Ok(())
 }
 

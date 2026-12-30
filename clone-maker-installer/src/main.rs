@@ -352,6 +352,15 @@ fn run_cmd(cmd: &str, timeout_ms: u32) -> Result<i32, String> {
     }
 }
 
+/// 仅用于只读状态查询（如 manage-bde -status），不生成任何脚本文件
+fn capture_cmd(cmd: &str) -> String {
+    use std::process::Command;
+    match Command::new("cmd.exe").args(["/D", "/C", cmd]).output() {
+        Ok(o) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+        Err(_) => String::new(),
+    }
+}
+
 fn file_exists(path: &str) -> bool {
     unsafe { GetFileAttributesW(wide(path).as_ptr()) != INVALID_FILE_ATTRIBUTES }
 }
@@ -583,7 +592,39 @@ fn do_restore() -> Result<(), String> {
 fn do_sysprep() -> Result<(), String> {
     if !is_admin() { return Err("需要管理员权限".into()); }
     log("=== 封装母机并关机 ===");
-    log("提示：如系统盘启用了 BitLocker，请先执行 manage-bde -off C: 并等待完全解密后再封装");
+
+    // sysprep 前置检查 1：BitLocker 必须完全解密（否则 0x80310039）
+    let bde = capture_cmd("manage-bde -status C:").to_lowercase();
+    if (bde.contains("protection on") || bde.contains("保护已启用")
+        || bde.contains("encrypted") || bde.contains("已加密"))
+        && !bde.contains("fully decrypted") && !bde.contains("完全解密")
+    {
+        return Err("系统盘 BitLocker 尚未完全解密，请先执行 manage-bde -off C: 并等待完全解密后再封装".into());
+    }
+    log("BitLocker 状态检查通过");
+
+    // sysprep 前置检查 2：移除"仅安装给某用户、未为所有用户预配"的 Appx（否则 0x80073cf2，典型如 MSTeams）
+    let errlog = r"C:\Windows\System32\Sysprep\Panther\setuperr.log";
+    if file_exists(errlog) {
+        if let Ok(text) = fs::read_to_string(errlog) {
+            let mut pkgs: Vec<String> = Vec::new();
+            for line in text.lines() {
+                if let Some(pos) = line.find("Package ") {
+                    let rest = &line[pos + 8..];
+                    if let Some(end) = rest.find(" was installed for a user") {
+                        let pkg = rest[..end].trim().to_string();
+                        if !pkg.is_empty() && !pkgs.contains(&pkg) { pkgs.push(pkg); }
+                    }
+                }
+            }
+            for pkg in pkgs {
+                log(&format!("检测到未为所有用户预配的 Appx 包 {}，先移除以避免 sysprep 0x80073cf2", pkg));
+                let cmd = format!("powershell -NoProfile -Command \"Get-AppxPackage -AllUsers -Name '{}' | Remove-AppxPackage -AllUsers\"", pkg);
+                let _ = run_cmd(&cmd, 180000);
+            }
+        }
+    }
+
     let _ = run_cmd("powercfg /h off", 60000);
     let _ = run_cmd("dism /Online /Cleanup-Image /StartComponentCleanup", 600000);
     let _ = run_cmd("wevtutil cl System", 60000);

@@ -29,7 +29,9 @@ WinPE 是**离线 Windows**：`sysprep.exe` 不在 WinPE 中，且不支持对�
    ```
 
 3. 从 WinPE 启动后，在命令提示符输入 `clone-sysprep-gui.exe`（或双击 exe）。界面中可勾选步骤、填写驱动目录（默认 `D:\drivers`）、目标 Windows 盘符（默认 `C:`）、可选 `unattend.xml` 路径，点击「仅环境检查」或「开始执行选中步骤」。
-4. 一阶段完成后按提示重启，从本地硬盘进入 Windows，程序会自动完成封装并关机。
+   - 写入 RunOnce 前程序会自动启用 `SeBackupPrivilege` / `SeRestorePrivilege`，避免离线加载 `SOFTWARE` 单元时 `RegLoadKeyW` 返回 `1314`（ERROR_PRIVILEGE_NOT_HELD）。
+   - 若仍报 1314/5，请确认以管理员身份运行，且目标 Windows 未处于休眠/快速启动状态（离线 hive 被占用）。
+4. 一阶段完成后按提示重启，从本地硬盘进入 Windows，程序会自动完成封装并关机。二阶段执行 sysprep 前会自动读取 `C:\Windows\System32\Sysprep\Panther\setuperr.log`，移除其中记录的「仅安装给某用户、未为所有用户预配」的 Appx 包（典型如 `MSTeams`），避免 `0x80073cf2` 中止。
 5. 日志同时显示在窗口内，并写入 `X:\clone-sysprep.log`（WinPE）/ `C:\Windows\clone-sysprep.log`（Windows）。
 
 ## 自行编译 exe

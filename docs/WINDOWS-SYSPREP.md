@@ -27,7 +27,17 @@ Get-BitLockerVolume -MountPoint C:
 Disable-BitLocker -MountPoint C:
 ```
 
-循环确认 `Get-BitLockerVolume -MountPoint C:` 的 `VolumeStatus` 变为 `FullyDecrypted` 后再继续；加密数据未解密就做扇区级镜像会导致恢复后无法解密启动。
+循环确认 `Get-BitLockerVolume -MountPoint C:` 的 `VolumeStatus` 变为 `FullyDecrypted` 后再继续；加密数据未解密就做扇区级镜像会导致恢复后无法解密启动。若 BitLocker 未关闭，`sysprep /generalize` 会在预校验阶段报 `0x80310039`（`BitLocker is on for the OS volume`）并中止。
+
+## 2b. 清理未预配给所有用户的 Appx 包（MSTeams 等）
+
+Windows 11 的 Teams 个人版（`MSTeams_1.0.0.1_x64__8wekyb3d8bbwe`）常只安装到当前用户、未为所有用户预配，导致 `sysprep /generalize` 报 `0x80073cf2`（`Package ... was installed for a user, but not provisioned for all users`）并中止。封装前在管理员 PowerShell 执行：
+
+```powershell
+Get-AppxPackage -AllUsers | Where-Object {$_.Name -eq 'MSTeams'} | Remove-AppxPackage -AllUsers
+```
+
+其他包触发同样报错时，从 `C:\Windows\System32\Sysprep\Panther\setuperr.log` 找到 `Package <包名> was installed for a user` 一行，把 `<包名>` 代入上面命令即可。`clone-sysprep-gui.exe` 与 `clone-maker-installer.exe` 已内置该检测与自动清理。
 
 ## 3. 关闭休眠、清理临时系统文件
 

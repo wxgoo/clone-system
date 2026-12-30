@@ -33,6 +33,9 @@ udp-receiver --file /tmp/test.img --portbase 9000 --interface eth0
 | Windows 恢复后蓝屏 0x7B / INACCESSIBLE_BOOT_DEVICE | 异构硬件未注入网卡/存储驱动；按 `docs/WINDOWS-SYSPREP.md` 执行 `dism /Online /Add-Driver /Driver:<dir> /Recurse` 后重新封装 |
 | 加域失败或组策略异常 | 母机未执行 `sysprep /generalize`，SID 重复；或已加域未退域 |
 | NTFS 分区恢复后提示需要修复 | 母机 BitLocker 未完全解密、休眠未关或 NTFS dirty bit；确认 `powercfg /h off` 与 `Get-BitLockerVolume` 为 FullyDecrypted |
+| sysprep 报 `0x80310039`（BitLocker is on for the OS volume） | 系统盘 BitLocker 未关闭；执行 `manage-bde -off C:` 并等 `manage-bde -status C:` 显示「完全解密」后再封装 |
+| sysprep 报 `0x80073cf2`（Package ... was installed for a user, but not provisioned for all users） | 每用户 Appx 包未预配（常见 `MSTeams`）；执行 `Get-AppxPackage -AllUsers -Name MSTeams \| Remove-AppxPackage -AllUsers`（其他包按 setuperr.log 中的包名替换）；新版 GUI 已自动清理 |
+| WinPE 一阶段 `RegLoadKeyW` 失败，错误码 1314 | 缺少 `SeBackupPrivilege`/`SeRestorePrivilege`；新版 `clone-sysprep-gui.exe` 已自动启用特权，请更新 exe 并以管理员身份运行；若报 5 则检查离线 hive 是否被占用 |
 | Windows 目标机无法 UEFI 引导 | EFI 分区缺少 `EFI/Microsoft/Boot/bootmgfw.efi` 或 BCD；`make-image.sh --os windows` 会强制检查两者 |
 | MSR 分区丢失或 Windows 安装器报错 | 分区模板 MSR(0C01) 需从 304MiB 开始、16MiB 对齐，Windows(0700) 从 320MiB 开始；`config/config-windows.yaml` 已按此配置 |
 | 版本文件写在哪个分区 | 与 Linux 一样在 EFI 分区 `/boot/efi/.clone/version.json`，不依赖 ntfs-3g；Windows 引导检查路径为 `EFI/Microsoft/Boot/bootmgfw.efi` |
